@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/KreatonVideo.Engine/KreatonVideo.Engine.csproj" />
+  <Project Path="src/KreatonVideo/KreatonVideo.csproj" />
+  <Project Path="tests/KreatonVideo.Tests/KreatonVideo.Tests.csproj" />
+</Solution>

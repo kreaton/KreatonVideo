@@ -1,0 +1,365 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using KreatonVideo.Engine;
+
+namespace KreatonVideo;
+
+/// <summary>The settings of the selected clip, or of the project when nothing is selected.</summary>
+public sealed class PropertiesPanel : UserControl
+{
+    readonly Editor _editor;
+    readonly StackPanel _stack = new() { Spacing = 6, Margin = new Thickness(12) };
+    readonly List<Action> _refresh = [];
+    bool _refreshing;
+
+    public PropertiesPanel(Editor editor)
+    {
+        _editor = editor;
+        Background = Look.Panel;
+        Content = new ScrollViewer { Content = _stack, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        editor.SelectionChanged += Build;
+        editor.Changed += Refresh;
+        editor.PlayheadChanged += Refresh;
+        Build();
+    }
+
+    void Refresh()
+    {
+        _refreshing = true;
+        try { foreach (var action in _refresh) action(); }
+        finally { _refreshing = false; }
+    }
+
+    void Build()
+    {
+        // Sliders report their lowest value when they are put in place, which must not end up in the clip
+        _refreshing = true;
+        _stack.Children.Clear();
+        _refresh.Clear();
+        if (_editor.Marked.Count > 1) BuildSeveral();
+        else switch (_editor.Selected)
+        {
+            case null: BuildProject(); break;
+            case AudioClip a: BuildAudio(a); break;
+            case VisualClip v: BuildVisual(v); break;
+        }
+        Refresh();
+    }
+
+    // ---- Building blocks ----
+
+    void Title(string text) => _stack.Children.Add(new TextBlock
+    {
+        Text = text, FontWeight = FontWeight.SemiBold, Foreground = Look.Text, Margin = new Thickness(0, _stack.Children.Count == 0 ? 0 : 12, 0, 2),
+    });
+
+    void Row(string label, Control control)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("104,*") };
+        grid.Children.Add(new TextBlock { Text = label, Foreground = Look.Dim, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(control, 1);
+        control.HorizontalAlignment = HorizontalAlignment.Stretch;
+        grid.Children.Add(control);
+        _stack.Children.Add(grid);
+    }
+
+    void Number(string label, Func<double> get, Action<double> set, double min, double max, double step = 1, string format = "0")
+    {
+        var box = new NumericUpDown { Minimum = (decimal)min, Maximum = (decimal)max, Increment = (decimal)step, FormatString = format };
+        _refresh.Add(() => { if (Math.Abs((double)(box.Value ?? 0) - get()) > step / 1000) box.Value = (decimal)Math.Clamp(get(), min, max); });
+        box.ValueChanged += (_, e) =>
+        {
+            if (!_refreshing && e.NewValue is { } v) _editor.Edit(() => set((double)v), label);
+        };
+        Row(label, box);
+    }
+
+    void Slide(string label, Func<double> get, Action<double> set, double min, double max, Func<double, string>? show = null)
+    {
+        show ??= v => $"{v * 100:0} %";
+        var slider = new Slider { Minimum = min, Maximum = max };
+        var text = new TextBlock { Width = 48, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Foreground = Look.Text };
+        _refresh.Add(() => { slider.Value = get(); text.Text = show(get()); });
+        slider.ValueChanged += (_, e) => { if (!_refreshing) _editor.Edit(() => set(e.NewValue), label); };
+        var dock = new DockPanel();
+        DockPanel.SetDock(text, Dock.Right);
+        dock.Children.Add(text);
+        dock.Children.Add(slider);
+        Row(label, dock);
+    }
+
+    void Check(string label, Func<bool> get, Action<bool> set)
+    {
+        var box = new CheckBox { Content = label };
+        _refresh.Add(() => box.IsChecked = get());
+        box.IsCheckedChanged += (_, _) => { if (!_refreshing) _editor.Edit(() => set(box.IsChecked == true)); };
+        _stack.Children.Add(box);
+    }
+
+    void Choice<T>(string label, (T Value, string Name)[] options, Func<T> get, Action<T> set)
+    {
+        var box = new ComboBox { ItemsSource = options.Select(o => o.Name).ToArray() };
+        _refresh.Add(() => box.SelectedIndex = Array.FindIndex(options, o => Equals(o.Value, get())));
+        box.SelectionChanged += (_, _) => { if (!_refreshing && box.SelectedIndex >= 0) _editor.Edit(() => set(options[box.SelectedIndex].Value)); };
+        Row(label, box);
+    }
+
+    static readonly string[] Swatches =
+    [
+        "#E53935", "#FB8C00", "#FFC107", "#43A047", "#00ACC1", "#1E88E5", "#8E24AA", "#EC407A",
+        "#FFFFFF", "#BDBDBD", "#616161", "#000000", "#66FFEB3B", "#6643A047", "#661E88E5", "#00000000",
+    ];
+
+    void Colour(string label, Func<string> get, Action<string> set)
+    {
+        var swatch = new Border { Width = 26, Height = 16, BorderBrush = Look.Dim, BorderThickness = new Thickness(1) };
+        var name = new TextBlock { Foreground = Look.Text, Margin = new Thickness(8, 0, 0, 0) };
+        var button = new Button
+        {
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { swatch, name } },
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+        };
+        static bool None(string c) => Color.TryParse(c, out var v) && v.A == 0;
+        _refresh.Add(() =>
+        {
+            swatch.Background = Color.TryParse(get(), out var c) ? new SolidColorBrush(c) : null;
+            name.Text = None(get()) ? "none" : get();
+        });
+        var flyout = new Flyout();
+        var grid = new UniformGrid { Columns = 8 };
+        foreach (var colour in Swatches)
+        {
+            var pick = new Button
+            {
+                Width = 26, Height = 26, Margin = new Thickness(2), Background = Brush.Parse(colour), BorderBrush = Look.Dim,
+                BorderThickness = new Thickness(1), Padding = new Thickness(0), Content = None(colour) ? "∅" : null,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+            };
+            ToolTip.SetTip(pick, None(colour) ? "None" : colour);
+            pick.Click += (_, _) => { _editor.Edit(() => set(colour)); flyout.Hide(); };
+            grid.Children.Add(pick);
+        }
+        var hex = new TextBox { PlaceholderText = "#RRGGBB or #AARRGGBB" };
+        hex.TextChanged += (_, _) =>
+        {
+            if (hex.Text?.Length is 7 or 9 && Color.TryParse(hex.Text, out _) && hex.Text != get()) _editor.Edit(() => set(hex.Text), label);
+        };
+        flyout.Opened += (_, _) => hex.Text = get();
+        flyout.Content = new StackPanel { Spacing = 8, Children = { grid, hex } };
+        button.Flyout = flyout;
+        Row(label, button);
+    }
+
+    static Button Push(string text, string tip, Action action)
+    {
+        var b = new Button { Content = text };
+        ToolTip.SetTip(b, tip);
+        b.Click += (_, _) => action();
+        return b;
+    }
+
+    static WrapPanel Buttons(params Control[] items)
+    {
+        var panel = new WrapPanel();
+        foreach (var i in items) { i.Margin = new Thickness(0, 0, 6, 6); panel.Children.Add(i); }
+        return panel;
+    }
+
+    // ---- What there is to set ----
+
+    static readonly (TransitionKind, string)[] TransitionNames =
+    [
+        (TransitionKind.None, "None"), (TransitionKind.Dissolve, "Cross fade"), (TransitionKind.FadeBlack, "Through black"), (TransitionKind.FadeWhite, "Through white"), (TransitionKind.SlideLeft, "Slide left"), (TransitionKind.SlideUp, "Slide up"),
+        (TransitionKind.Push, "Push"), (TransitionKind.Wipe, "Wipe"), (TransitionKind.Circle, "Circle"), (TransitionKind.Zoom, "Zoom"),
+    ];
+
+    static readonly (TransitionKind, string)[] SoundTransitionNames = [(TransitionKind.None, "None"), (TransitionKind.Dissolve, "Cross fade")];
+
+    void BuildTransitions(Clip clip, (TransitionKind, string)[] names, string about)
+    {
+        Title("Transitions");
+        _stack.Children.Add(new TextBlock { Text = about, TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 });
+        foreach (var (label, t) in new[] { ("At start", clip.TransitionIn), ("At end", clip.TransitionOut) })
+        {
+            Choice(label, names, () => t.Kind, v => t.Kind = v);
+            Slide(label == "At start" ? "Start length" : "End length", () => t.Duration, v => t.Duration = Math.Round(v, 2), 0.1, 3, v => $"{v:0.0} s");
+        }
+    }
+
+    void BuildSeveral()
+    {
+        Title($"{_editor.Marked.Count} clips");
+        var joints = _editor.Joints;
+        _stack.Children.Add(new TextBlock
+        {
+            Text = joints.Count > 0 ? "The transition from each clip to the next one."
+                : "A transition needs two clips that touch, on the same track. Drag them together first.",
+            TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12,
+        });
+        if (joints.Count == 0) return;
+        var names = joints.All(c => c is AudioClip) ? SoundTransitionNames : TransitionNames;
+        var first = joints.FirstOrDefault(c => c is not AudioClip) ?? joints[0];
+        Choice("Transition", names, () => first.TransitionIn.Kind, kind =>
+        {
+            foreach (var c in joints) c.TransitionIn.Kind = c is AudioClip && kind != TransitionKind.None ? TransitionKind.Dissolve : kind;
+        });
+        Slide("Length", () => first.TransitionIn.Duration, v => { foreach (var c in joints) c.TransitionIn.Duration = Math.Round(v, 2); }, 0.1, 3, v => $"{v:0.0} s");
+    }
+
+    void BuildTiming(Clip c)
+    {
+        Title(c switch { VideoClip => "Video", ImageClip => "Picture", AudioClip => "Sound", ShapeClip { Kind: ShapeKind.BlockArrow } => "Block arrow", ShapeClip { Kind: ShapeKind.Emoji } => "Emoticon", ShapeClip s => s.Kind.ToString(), _ => "Clip" });
+        var time = new TextBlock { Foreground = Look.Dim, FontSize = 12 };
+        _refresh.Add(() => time.Text = $"{c.Start:0.00} s to {c.End:0.00} s  ·  {c.Duration:0.00} s long");
+        _stack.Children.Add(time);
+    }
+
+    void BuildVisual(VisualClip c)
+    {
+        double Now() => _editor.ClipTime(c);
+        BuildTiming(c);
+
+        if (c is ShapeClip s)
+        {
+            if (s.Kind is ShapeKind.Text or ShapeKind.Callout)
+            {
+                var text = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60 };
+                _refresh.Add(() => { if (text.Text != s.Text) text.Text = s.Text; });
+                text.TextChanged += (_, _) => { if (!_refreshing && text.Text != s.Text) _editor.Edit(() => s.Text = text.Text ?? "", "text"); };
+                _stack.Children.Add(text);
+                Number("Text size", () => s.FontSize, v => s.FontSize = v, 8, 600, 2);
+                Colour("Text colour", () => s.TextColor, v => s.TextColor = v);
+            }
+            if (s.Kind == ShapeKind.Emoji)
+            {
+                var emoji = new TextBox { FontSize = 20 };
+                _refresh.Add(() => { if (emoji.Text != s.Text) emoji.Text = s.Text; });
+                emoji.TextChanged += (_, _) => { if (!_refreshing && emoji.Text != s.Text) _editor.Edit(() => s.Text = emoji.Text ?? "", "text"); };
+                Row("Emoticon", emoji);
+            }
+            if (s.Kind == ShapeKind.Blur) Slide("Strength", () => s.BlurAmount, v => s.BlurAmount = v, 2, 60, v => $"{v:0}");
+            else if (s.Kind is not (ShapeKind.Text or ShapeKind.Emoji))
+            {
+                if (s.Kind != ShapeKind.Highlight)
+                {
+                    Colour("Line", () => s.Stroke, v => s.Stroke = v);
+                    Slide("Thickness", () => s.Thickness, v => s.Thickness = Math.Round(v), 0, 40, v => $"{v:0}");
+                }
+                if (s.Kind is not (ShapeKind.Arrow or ShapeKind.Line)) Colour("Fill", () => s.Fill, v => s.Fill = v);
+            }
+            if (s.CanCurve)
+            {
+                Check("Bezier curve", () => s.IsCurved, on =>
+                {
+                    if (on) s.SetCurve(Now(), 0.25, -0.25, 0.75, -0.25);
+                    else s.Straighten();
+                });
+                _stack.Children.Add(new TextBlock
+                {
+                    Text = "Drag the round handle in the middle to bend the line, and the yellow ones to shape the curve. Double-click the middle to make it straight.",
+                    TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12,
+                });
+            }
+            if (s.Kind is ShapeKind.Rectangle or ShapeKind.Callout or ShapeKind.Highlight or ShapeKind.Blur)
+                Slide("Round corners", () => s.CornerRadius, v => s.CornerRadius = Math.Round(v), 0, 80, v => $"{v:0}");
+            if (s.Kind is not (ShapeKind.Blur or ShapeKind.Highlight)) Check("Shadow", () => s.Shadow, v => s.Shadow = v);
+        }
+        if (c is VideoClip { CursorPath: not null } video) BuildCursor(video.Cursor);
+
+        Title("Animation");
+        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
+        _refresh.Add(() => hint.Text = c.KeyTimes.Any()
+            ? "Move the playhead and change the clip: a keyframe is set there."
+            : "Pick a ready-made animation, or add a keyframe, move the playhead and change the clip.");
+        _stack.Children.Add(hint);
+        var remove = Push("Remove", "Remove the keyframe at the playhead (Shift+K)", () => _editor.RemoveKeyframe());
+        var clear = Push("Clear all", "Remove all keyframes and keep the clip as it is now (Ctrl+Shift+K)", () => _editor.ClearKeyframes());
+        _refresh.Add(() => { remove.IsEnabled = _editor.KeyAtPlayhead(c) != null; clear.IsEnabled = c.KeyTimes.Any(); });
+        _stack.Children.Add(Buttons(Push("◆ Add keyframe", "Fix how the clip looks at the playhead (K)", () => _editor.AddKeyframe()), remove, clear));
+
+        var names = new Dictionary<AnimationPreset, string>
+        {
+            [AnimationPreset.FadeIn] = "Fade in", [AnimationPreset.FadeOut] = "Fade out", [AnimationPreset.PopIn] = "Pop in",
+            [AnimationPreset.SlideInLeft] = "Slide in", [AnimationPreset.SlideInBottom] = "Rise", [AnimationPreset.DropIn] = "Drop in",
+            [AnimationPreset.Pulse] = "Pulse", [AnimationPreset.Spin] = "Spin",
+        };
+        if (c is ShapeClip { Kind: not ShapeKind.Blur }) names[AnimationPreset.DrawOn] = "Draw on";
+        _stack.Children.Add(Buttons([.. names.Select(n => Push(n.Value, "Add this animation", () => _editor.Edit(() => Presets.Apply(c, n.Key, _editor.Project, Now()))))]));
+
+        var easing = new ComboBox { ItemsSource = new[] { "Steady", "Smooth", "Speeds up", "Slows down", "Bounce", "Jump at next" } };
+        _refresh.Add(() =>
+        {
+            var key = _editor.KeyAtPlayhead(c) is { } k ? c.Properties.SelectMany(p => p.Keys).FirstOrDefault(x => Math.Abs(x.Time - k) < Animated.SameTime) : null;
+            easing.IsEnabled = key != null;
+            easing.SelectedIndex = key == null ? -1 : (int)key.Easing;
+        });
+        easing.SelectionChanged += (_, _) =>
+        {
+            if (!_refreshing && easing.SelectedIndex >= 0 && _editor.KeyAtPlayhead(c) is { } k) _editor.Edit(() => c.SetEasing(k, (Easing)easing.SelectedIndex));
+        };
+        Row("From this key", easing);
+
+        Title("Position and size");
+        Number("X", () => c.X.At(Now()), v => c.X.Set(Now(), v), -20000, 20000, 10);
+        Number("Y", () => c.Y.At(Now()), v => c.Y.Set(Now(), v), -20000, 20000, 10);
+        Number("Width", () => c.Width.At(Now()), v => c.Width.Set(Now(), v), 0, 20000, 10);
+        Number("Height", () => c.Height.At(Now()), v => c.Height.Set(Now(), v), 0, 20000, 10);
+        Number("Rotation", () => c.Rotation.At(Now()), v => c.Rotation.Set(Now(), v), -3600, 3600, 5);
+        Slide("Opacity", () => c.Opacity.At(Now()), v => c.Opacity.Set(Now(), v), 0, 1);
+        if (c is ShapeClip { Kind: not ShapeKind.Blur }) Slide("Drawn", () => c.Draw.At(Now()), v => c.Draw.Set(Now(), v), 0, 1);
+
+        BuildTransitions(c, TransitionNames, "At the start, the clip right before it on the track is led over into this one.");
+    }
+
+    void BuildCursor(CursorSettings m)
+    {
+        Title("Mouse pointer");
+        Check("Show pointer", () => m.Visible, v => m.Visible = v);
+        Slide("Size", () => m.Scale, v => m.Scale = Math.Round(v, 1), 0.5, 5, v => $"{v:0.0}×");
+        Check("Rings on clicks", () => m.ClickRings, v => m.ClickRings = v);
+        Check("Highlight", () => m.Highlight, v => m.Highlight = v);
+        Check("Smooth movement", () => m.Smooth, v => m.Smooth = v);
+        Check("Hide when still", () => m.HideWhenIdle, v => m.HideWhenIdle = v);
+        Colour("Colour", () => m.Color, v => m.Color = v);
+    }
+
+    void BuildAudio(AudioClip a)
+    {
+        BuildTiming(a);
+        Slide("Volume", () => a.Volume, v => a.Volume = Math.Round(v, 2), 0, 2);
+        Slide("Fade in", () => a.FadeIn, v => a.FadeIn = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
+        Slide("Fade out", () => a.FadeOut, v => a.FadeOut = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
+        BuildTransitions(a, SoundTransitionNames,
+            "At the start, the sound right before it on the track fades over into this one.");
+        Title("Track");
+        Slide("Track volume", () => _editor.Project.TrackOf(a)?.Volume ?? 1, v => { if (_editor.Project.TrackOf(a) is { } t) t.Volume = Math.Round(v, 2); }, 0, 2);
+    }
+
+    void BuildProject()
+    {
+        Title("Project");
+        var sizes = new List<((int, int), string)>
+        {
+            ((1920, 1080), "1920 × 1080 (Full HD)"), ((1280, 720), "1280 × 720 (HD)"), ((2560, 1440), "2560 × 1440"),
+            ((3840, 2160), "3840 × 2160 (4K)"), ((1080, 1920), "1080 × 1920 (upright)"), ((1080, 1080), "1080 × 1080 (square)"),
+        };
+        var p = _editor.Project;
+        if (!sizes.Any(s => s.Item1 == (p.Width, p.Height))) sizes.Insert(0, ((p.Width, p.Height), $"{p.Width} × {p.Height}"));
+        Choice("Picture size", [.. sizes], () => (_editor.Project.Width, _editor.Project.Height), v => (_editor.Project.Width, _editor.Project.Height) = v);
+        Choice("Frames / second", [(24, "24"), (25, "25"), (30, "30"), (50, "50"), (60, "60")], () => _editor.Project.Fps, v => _editor.Project.Fps = v);
+        Title("Tracks");
+        _stack.Children.Add(Buttons(
+            Push("+ Video track", "Add an empty track on top", () => _editor.Edit(() => _editor.Project.AddTrack(TrackKind.Visual))),
+            Push("+ Audio track", "Add an empty track for sound", () => _editor.Edit(() => _editor.Project.AddTrack(TrackKind.Audio)))));
+        Title("Keys");
+        _stack.Children.Add(new TextBlock
+        {
+            Foreground = Look.Dim, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap,
+            Text = "Space  play or pause\nS  split at the playhead\nK  add keyframe\nShift+K  remove keyframe\nCtrl+Shift+K  remove all keyframes\nDelete  delete clip\nShift+Delete  delete and close the gap\n← →  one frame, with Shift one second\n"
+                + "Page Up, Page Down  previous, next clip\nHome, End  start and end\nCtrl+click  select several clips\nCtrl+Z, Ctrl+Y  undo, redo\nCtrl+N, Ctrl+O, Ctrl+S  new, open, save\nCtrl+wheel  zoom the timeline\n\nClick a track's name to hide or mute it. Right-click it to move or delete the track.",
+        });
+    }
+}
