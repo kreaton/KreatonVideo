@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -160,15 +161,15 @@ public sealed class Recorder
         // Pictures, mouse and sound all count from here, on the same clock
         _zero = Stopwatch.GetTimestamp();
         _cursor = new CursorRecorder(Origin, _zero);
-        if (options.SystemSound) AddSound("System sound", "system.wav", () => new WasapiLoopbackCapture());
-        if (options.Microphone) AddSound("Microphone", "microphone.wav", () => new NAudio.CoreAudioApi.WasapiCapture());
+        if (options.SystemSound) AddSound("System sound", "system.wav", b => b.WithLoopbackCapture());
+        if (options.Microphone) AddSound("Microphone", "microphone.wav", b => b);
         _session.StartCapture();
         _repeat = new Timer(_ => Repeat(), null, 250, 250);
     }
 
-    void AddSound(string name, string file, Func<IWaveIn> create)
+    void AddSound(string name, string file, Func<WasapiRecorderBuilder, WasapiRecorderBuilder> source)
     {
-        try { _sounds.Add(new SoundRecorder(name, Path.Combine(_options.Folder, file), create(), _zero)); }
+        try { _sounds.Add(new SoundRecorder(name, Path.Combine(_options.Folder, file), source(new WasapiRecorderBuilder()).Build(), _zero)); }
         catch (Exception e) { _problems.Add($"{name} was not recorded: {e.Message}"); }
     }
 
@@ -286,7 +287,7 @@ public sealed class Recorder
     /// <summary>Records one sound source to a WAV file that starts when the recording starts.</summary>
     sealed class SoundRecorder
     {
-        readonly IWaveIn _input;
+        readonly WasapiRecorder _input;
         readonly WaveFileWriter _writer;
         readonly long _zero;
         readonly Lock _lock = new();
@@ -297,7 +298,7 @@ public sealed class Recorder
         public string File { get; }
         public bool HasSound { get; private set; }
 
-        public SoundRecorder(string name, string file, IWaveIn input, long zero)
+        public SoundRecorder(string name, string file, WasapiRecorder input, long zero)
         {
             (Name, File, _input, _zero) = (name, file, input, zero);
             _writer = new WaveFileWriter(file, input.WaveFormat);
@@ -307,14 +308,19 @@ public sealed class Recorder
             catch { _writer.Dispose(); input.Dispose(); throw; }
         }
 
-        void OnData(object? sender, WaveInEventArgs e)
+        void OnData(ReadOnlySpan<byte> sound, AudioClientBufferFlags flags, long devicePosition, long clock)
         {
             lock (_lock)
             {
-                if (_stopping || e.BytesRecorded == 0) return;
+                if (_stopping || sound.IsEmpty) return;
+                // When the sound was heard, on the clock that Stopwatch uses too. Packets come late and several at once, so their arrival says little
+                double time = clock > 0 && (flags & AudioClientBufferFlags.TimestampError) == 0
+                    ? clock / 1e7 - _zero / (double)Stopwatch.Frequency
+                    : Stopwatch.GetElapsedTime(_zero).TotalSeconds - (double)sound.Length / _input.WaveFormat.AverageBytesPerSecond;
                 // System sound sends nothing during silence, so the gap is filled in to keep the rest in time
-                FillTo(Stopwatch.GetElapsedTime(_zero).TotalSeconds - (double)e.BytesRecorded / _input.WaveFormat.AverageBytesPerSecond, 0.08);
-                _writer.Write(e.Buffer, 0, e.BytesRecorded);
+                FillTo(time, HasSound ? 0.04 : 0);
+                if ((flags & AudioClientBufferFlags.Silent) != 0) _writer.Write(new byte[sound.Length], 0, sound.Length);
+                else _writer.Write(sound);
                 HasSound = true;
             }
         }

@@ -3,8 +3,8 @@
     <!-- Same SkiaSharp as Avalonia.Skia uses, so the app loads one copy. -->
     <PackageReference Include="Avalonia.Skia" Version="12.2.2" />
     <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4" />
-    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
-    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
-    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.9.0" />
+    <PackageReference Include="NAudio.Wasapi" Version="3.4.0" />
   </ItemGroup>
 </Project>

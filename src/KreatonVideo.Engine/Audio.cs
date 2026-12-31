@@ -49,7 +49,7 @@ public sealed class AudioData : IDisposable
             using (var output = File.Create(part))
             {
                 var buffer = new byte[Rate * 4];
-                for (int n; (n = resampler.Read(buffer, 0, buffer.Length)) > 0;) output.Write(buffer, 0, n);
+                for (int n; (n = resampler.Read(buffer)) > 0;) output.Write(buffer, 0, n);
             }
             File.Move(part, pcm, true);
         }
@@ -203,15 +203,16 @@ public sealed class AudioPlayer : ISampleProvider, IDisposable
         _output = null;
     }
 
-    public int Read(float[] buffer, int offset, int count)
+    public int Read(Span<float> buffer)
     {
-        Mixer.Mix(_project(), _frame, buffer.AsSpan(offset, count));
-        _frame += count / 2;
-        return count;
+        Mixer.Mix(_project(), _frame, buffer);
+        _frame += buffer.Length / 2;
+        return buffer.Length;
     }
 
     public void Dispose() => Stop();
 
+#pragma warning disable CS0618 // NAudio 3 has a newer class for this, but the old one works the same
     sealed class WasapiOutHolder : IDisposable
     {
         readonly WasapiOut _out;
@@ -239,4 +240,5 @@ public sealed class AudioPlayer : ISampleProvider, IDisposable
 
         public void Dispose() => _out.Dispose();
     }
+#pragma warning restore CS0618
 }

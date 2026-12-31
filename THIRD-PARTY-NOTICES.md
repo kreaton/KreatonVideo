@@ -11,9 +11,9 @@ _Last reviewed: 2026-12-31. Versions are the ones resolved in this repository at
 | Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Skia and the Avalonia packages they bring in | 12.2.2 | MIT | [NuGet](https://www.nuget.org/packages/Avalonia/12.2.2) · [source](https://github.com/AvaloniaUI/Avalonia) | No |
 | SkiaSharp, SkiaSharp.HarfBuzz and HarfBuzzSharp (they include Skia and HarfBuzz) | 3.119.4, 8.3.1.5 | MIT (Skia: BSD-3-Clause, HarfBuzz: MIT) | [NuGet](https://www.nuget.org/packages/SkiaSharp/3.119.4) · [source](https://github.com/mono/SkiaSharp) | No |
 | ANGLE, through Avalonia | as resolved | BSD-3-Clause | [source](https://github.com/AvaloniaUI/angle) | No |
-| Vortice.Direct3D11, Vortice.MediaFoundation and the Vortice packages they bring in | 3.8.3 | MIT | [NuGet](https://www.nuget.org/packages/Vortice.MediaFoundation/3.8.3) · [source](https://github.com/amerkoleci/Vortice.Windows) | No |
+| Vortice.Direct3D11, Vortice.MediaFoundation and the Vortice packages they bring in | 3.9.0 | MIT | [NuGet](https://www.nuget.org/packages/Vortice.MediaFoundation/3.9.0) · [source](https://github.com/amerkoleci/Vortice.Windows) | No |
 | SharpGen.Runtime, through Vortice | 2.4.2-beta | MIT | [NuGet](https://www.nuget.org/packages/SharpGen.Runtime/2.4.2-beta) · [source](https://github.com/SharpGenTools/SharpGenTools) | No |
-| NAudio.Wasapi, NAudio.Core | 2.2.1 | MIT | [NuGet](https://www.nuget.org/packages/NAudio.Wasapi/2.2.1) · [source](https://github.com/naudio/NAudio) | No |
+| NAudio.Wasapi, NAudio.Core | 3.4.0 | MIT | [NuGet](https://www.nuget.org/packages/NAudio.Wasapi/3.4.0) · [source](https://github.com/naudio/NAudio) | No |
 | Velopack | 1.3.39-g8d2844f | MIT | [NuGet](https://www.nuget.org/packages/Velopack/1.3.39-g8d2844f) · [source](https://github.com/velopack/velopack) | No |
 
 ## Assets
