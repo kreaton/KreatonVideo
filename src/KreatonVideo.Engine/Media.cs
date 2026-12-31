@@ -77,7 +77,30 @@ public sealed class VideoReader : IDisposable
         type.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video);
         type.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.Rgb32);
         _reader.SetCurrentMediaType(SourceReaderIndex.FirstVideoStream, type);
+        KeepFrameTimes();
         ReadFormat();
+    }
+
+    static readonly Guid DisableFrameRateConversion = new("2c0afa19-7a97-4d5a-9ee8-16d4fc518d8c");     // MF_XVP_DISABLE_FRC
+
+    /// <summary>Without this, the conversion to RGB also evens out the frame rate of videos from phones, so that frames go missing or come early.</summary>
+    void KeepFrameTimes()
+    {
+        using var ex = _reader.QueryInterface<IMFSourceReaderEx>();
+        for (int i = 0; ; i++)
+        {
+            IMFTransform? transform;
+            Guid category;
+            try { ex.GetTransformForStream((int)SourceReaderIndex.FirstVideoStream, i, out category, out transform); }
+            catch (SharpGen.Runtime.SharpGenException) { return; }
+            if (transform == null || transform.NativePointer == 0) return;      // that was the last one
+            using (transform)
+            {
+                if (category != TransformCategoryGuids.VideoProcessor) continue;
+                using var attributes = transform.Attributes;
+                attributes.Set(DisableFrameRateConversion, 1u);
+            }
+        }
     }
 
     void ReadFormat()
@@ -274,6 +297,8 @@ public sealed class Mp4Writer : IDisposable
     readonly IMFSinkWriter _writer;
     readonly int _video, _audio = -1;
     readonly int _width, _height;
+    /// <summary>True when the graphics card encodes the video, and false when Windows does.</summary>
+    public bool Hardware { get; }
     public const int SampleRate = 48000;
 
     public Mp4Writer(string path, int width, int height, int fps, int bitrate, bool audio, int rotation = 0)
@@ -281,11 +306,39 @@ public sealed class Mp4Writer : IDisposable
         Mf.Start();
         if ((width | height) % 2 != 0) throw new ArgumentException("The size of an MP4 video must be even.");
         (_width, _height) = (width, height);
-        try { (_writer, _video, _audio) = Create(path, width, height, fps, bitrate, audio, rotation, hardware: true); }
-        catch (SharpGen.Runtime.SharpGenException)
+        if (!SoftwareOnly)
         {
-            // Hardware encoders turn down some sizes; the one in Windows takes them
-            (_writer, _video, _audio) = Create(path, width, height, fps, bitrate, audio, rotation, hardware: false);
+            try
+            {
+                (_writer, _video, _audio) = Create(path, width, height, fps, bitrate, audio, rotation, hardware: true);
+                if (Hardware = UsesHardware(_writer)) return;
+                _writer.Dispose();
+            }
+            catch (SharpGen.Runtime.SharpGenException) { /* hardware encoders turn down some sizes; the one in Windows takes them */ }
+        }
+        (_writer, _video, _audio) = Create(path, width, height, fps, bitrate, audio, rotation, hardware: false);
+    }
+
+    /// <summary>Does as a PC without a hardware encoder. For tests, and for graphics drivers that make bad videos.</summary>
+    public static bool SoftwareOnly { get; set; } = Environment.GetEnvironmentVariable("KREATONVIDEO_SOFTWARE_ENCODER") == "1";
+
+    /// <summary>Hardware can be asked for, but Windows takes its own encoder without a word when there is none.</summary>
+    static bool UsesHardware(IMFSinkWriter writer)
+    {
+        using var ex = writer.QueryInterface<IMFSinkWriterEx>();
+        for (int i = 0; ; i++)
+        {
+            IMFTransform? transform;
+            Guid category;
+            try { ex.GetTransformForStream(0, i, out category, out transform); }
+            catch (SharpGen.Runtime.SharpGenException) { return false; }
+            if (transform == null || transform.NativePointer == 0) return false;        // that was the last one
+            using (transform)
+            {
+                if (category != TransformCategoryGuids.VideoEncoder) continue;
+                using var attributes = transform.Attributes;
+                return attributes.GetUInt32(TransformAttributeKeys.TransformAsync, out uint own).Success && own != 0;     // hardware ones always are
+            }
         }
     }
 
@@ -306,9 +359,13 @@ public sealed class Mp4Writer : IDisposable
             h264.Set(MediaTypeAttributeKeys.TransferFunction, 5u);                   // BT.709
             if (rotation != 0) h264.Set(MediaTypeAttributeKeys.VideoRotation, (uint)rotation);
             int video = writer.AddStream(h264);
-            using var rgb = VideoType(VideoFormatGuids.Rgb32, width, height, fps);
-            rgb.Set(MediaTypeAttributeKeys.DefaultStride, (uint)(width * 4));        // positive: top row first
-            writer.SetInputMediaType(video, rgb, null);
+            // A hardware encoder is given the pictures as they are. The one in Windows needs help: it reads small pictures
+            // with other colours than it says in the file, and its B-frames make all frames come out one frame late
+            using var input = VideoType(hardware ? VideoFormatGuids.Rgb32 : VideoFormatGuids.NV12, width, height, fps);
+            input.Set(MediaTypeAttributeKeys.DefaultStride, (uint)(hardware ? width * 4 : width));       // positive: top row first
+            using var encoder = hardware ? null : MediaFactory.MFCreateAttributes(1);
+            encoder?.Set(BFrames, 0u);
+            writer.SetInputMediaType(video, input, encoder);
 
             int sound = -1;
             if (audio)
@@ -326,6 +383,8 @@ public sealed class Mp4Writer : IDisposable
         }
         catch { writer.Dispose(); throw; }
     }
+
+    static readonly Guid BFrames = new("8d390aac-dc5c-4200-b57f-814d04babab2");     // CODECAPI_AVEncMPVDefaultBPictureCount
 
     static IMFMediaType VideoType(Guid subtype, int width, int height, int fps)
     {
@@ -354,12 +413,32 @@ public sealed class Mp4Writer : IDisposable
     public unsafe void WriteVideo(nint pixels, int stride, double time, double duration)
     {
         int row = _width * 4;
-        Write(_video, row * _height, time, duration, target =>
+        Write(_video, Hardware ? row * _height : _width * _height * 3 / 2, time, duration, target =>
         {
+            if (!Hardware) { ToNv12(pixels, stride, target, _width, _height); return; }
             for (int y = 0; y < _height; y++)
                 Buffer.MemoryCopy((byte*)pixels + (long)y * stride, (byte*)target + (long)y * row, row, row);
         });
     }
+
+    /// <summary>
+    /// Turns BGRA into what encoders work with: brightness for every pixel, and colour for every two by two, in BT.709 from 16 to 235.
+    /// </summary>
+    static unsafe void ToNv12(nint pixels, int stride, nint target, int width, int height) => Parallel.For(0, height / 2, pair =>
+    {
+        byte* top = (byte*)pixels + (long)pair * 2 * stride, bottom = top + stride;
+        byte* light = (byte*)target + (long)pair * 2 * width, below = light + width;
+        byte* colour = (byte*)target + (long)width * height + (long)pair * width;
+        static byte Light(byte* p) => (byte)((p[2] * 11966 + p[1] * 40254 + p[0] * 4064 + (16 << 16) + 32768) >> 16);
+        for (int x = 0; x < width; x += 2, top += 8, bottom += 8)
+        {
+            light[x] = Light(top); light[x + 1] = Light(top + 4);
+            below[x] = Light(bottom); below[x + 1] = Light(bottom + 4);
+            int b = top[0] + top[4] + bottom[0] + bottom[4], g = top[1] + top[5] + bottom[1] + bottom[5], r = top[2] + top[6] + bottom[2] + bottom[6];
+            colour[x] = (byte)((b * 28785 - r * 6596 - g * 22189 + (128 << 18) + 131072) >> 18);
+            colour[x + 1] = (byte)((r * 28785 - g * 26145 - b * 2640 + (128 << 18) + 131072) >> 18);
+        }
+    });
 
     /// <summary>Adds 48 kHz stereo sound.</summary>
     public void WriteAudio(short[] samples, int count, double time) =>
