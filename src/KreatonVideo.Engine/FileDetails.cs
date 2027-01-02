@@ -5,38 +5,58 @@ using Windows.Storage;
 namespace KreatonVideo.Engine;
 
 /// <summary>What there is to know about a file in the clip list: a small picture of it, and what the file and its maker say.</summary>
-public sealed record FileDetails(byte[]? Thumbnail, IReadOnlyList<(string Name, string Value)> File, IReadOnlyList<(string Name, string Value)> Meta)
+public sealed class FileDetails
 {
+    public required string Name { get; init; }
+    public required string Folder { get; init; }
+    public string? Type { get; private set; }
+    public string? Size { get; private set; }
+    public DateTime? Changed { get; private set; }
+    public string? PictureSize { get; private set; }
+    public string? Length { get; private set; }
+    public DateTime? Taken { get; private set; }
+    /// <summary>Why the file can't be used, if so.</summary>
+    public string? Problem { get; private set; }
+    public byte[]? Thumbnail { get; private set; }
+    /// <summary>What the camera, the phone or the maker has put into the file, such as the lens or the artist. Only for showing.</summary>
+    public IReadOnlyList<(string Name, string Value)> Meta { get; private set; } = [];
+
+    /// <summary>What is known about the file itself, for showing.</summary>
+    public IReadOnlyList<(string Name, string Value)> File => [.. new (string Name, string? Value)[]
+    {
+        ("File", Name), ("Folder", Folder), ("Problem", Problem), ("Type", Type), ("Size", Size), ("Changed", Changed?.ToString("g")), ("Picture size", PictureSize), ("Length", Length),
+    }.Where(x => x.Value != null).Select(x => (x.Name, x.Value!))];
+
     const int Widest = 600, Highest = 440;
 
     /// <summary>Reads everything on a thread of its own, as a large photo takes a while. Nothing here throws for a file that is gone or broken.</summary>
     public static Task<FileDetails> Read(LibraryItem item) => Task.Run(async () =>
     {
         string path = item.Paths.First();
-        var file = new List<(string, string)> { ("File", Path.GetFileName(path)), ("Folder", Path.GetDirectoryName(path) ?? "") };
+        var details = new FileDetails { Name = Path.GetFileName(path), Folder = Path.GetDirectoryName(path) ?? "" };
         var info = new FileInfo(path);
         if (!info.Exists)
         {
-            file.Add(("Problem", "The file is not there any more."));
-            return new FileDetails(null, file, []);
+            details.Problem = "The file is not there any more.";
+            return details;
         }
         var known = await Properties(path);
-        if (known.GetValueOrDefault("System.ItemTypeText") is string { Length: > 0 } type) file.Add(("Type", type));
-        file.Add(("Size", Size(info.Length)));
-        file.Add(("Changed", info.LastWriteTime.ToString("g")));
-
-        byte[]? thumbnail = null;
+        details.Type = known.GetValueOrDefault("System.ItemTypeText") is string { Length: > 0 } type ? type : null;
+        details.Size = Bytes(info.Length);
+        details.Changed = info.LastWriteTime;
+        details.Taken = new[] { "System.Photo.DateTaken", "System.Media.DateEncoded" }.Select(name => known.GetValueOrDefault(name)).OfType<DateTimeOffset>().Select(t => (DateTime?)t.LocalDateTime).FirstOrDefault();
+        details.Meta = About(known, details.Taken);
         try
         {
-            (thumbnail, var size) = item.Main switch { ImageClip => Picture(path), VideoClip v => Frame(v), _ => (null, default) };
-            if (size.Width > 0) file.Add(("Picture size", $"{size.Width} × {size.Height}"));
+            (details.Thumbnail, var size) = item.Main switch { ImageClip => Picture(path), VideoClip v => Frame(v), _ => (null, default) };
+            if (size.Width > 0) details.PictureSize = $"{size.Width} × {size.Height}";
         }
-        catch (Exception e) { file.Add(("Problem", e.Message)); }
-        if (item.Main is IMediaClip { SourceDuration: var length }) file.Add(("Length", $"{(int)length / 60}:{length % 60:00.0}"));
-        return new FileDetails(thumbnail, file, About(known));
+        catch (Exception e) { details.Problem = e.Message; }
+        if (item.Main is IMediaClip { SourceDuration: var length }) details.Length = $"{(int)length / 60}:{length % 60:00.0}";
+        return details;
     });
 
-    static string Size(long bytes) => bytes < 1024 * 1024 ? $"{Math.Max(1, bytes / 1024.0):0} KB" : bytes < 1L << 30 ? $"{bytes / 1048576.0:0.0} MB" : $"{bytes / 1073741824.0:0.00} GB";
+    static string Bytes(long bytes) => bytes < 1024 * 1024 ? $"{Math.Max(1, bytes / 1024.0):0} KB" : bytes < 1L << 30 ? $"{bytes / 1048576.0:0.0} MB" : $"{bytes / 1073741824.0:0.00} GB";
 
     static (byte[]?, SKSizeI) Picture(string path)
     {
@@ -91,7 +111,7 @@ public sealed record FileDetails(byte[]? Thumbnail, IReadOnlyList<(string Name, 
         catch (Exception) { return []; }        // some network drives don't take part in this
     }
 
-    static List<(string, string)> About(Dictionary<string, object> known)
+    static List<(string, string)> About(Dictionary<string, object> known, DateTime? taken)
     {
         var all = new List<(string, string)>();
         string? Text(string name) => known.GetValueOrDefault(name) switch { string s => s.Trim(), string[] many => string.Join(", ", many), _ => null };
@@ -101,8 +121,7 @@ public sealed record FileDetails(byte[]? Thumbnail, IReadOnlyList<(string Name, 
         Add("Title", Text("System.Title"));
         Add("Artist", Text("System.Music.Artist"));
         Add("Album", Text("System.Music.AlbumTitle"));
-        foreach (string when in new[] { "System.Photo.DateTaken", "System.Media.DateEncoded" })
-            if (known.GetValueOrDefault(when) is DateTimeOffset t) Add("Taken", t.LocalDateTime.ToString("g"));
+        Add("Taken", taken?.ToString("g"));
         string maker = Text("System.Photo.CameraManufacturer") ?? "", model = Text("System.Photo.CameraModel") ?? "";
         // Many cameras say who made them in both places
         Add("Camera", model.StartsWith(maker, StringComparison.OrdinalIgnoreCase) ? model : $"{maker} {model}".Trim());

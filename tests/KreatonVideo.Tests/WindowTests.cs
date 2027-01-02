@@ -951,6 +951,67 @@ public sealed class WindowTests : IDisposable
     });
 
     [Fact]
+    public Task Every_key_in_the_menu_runs_its_command() => Run(async w =>
+    {
+        var e = w.Editor;
+        string Status() => w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).FirstOrDefault(t => t?.StartsWith("The selected clip has") == true) ?? "";
+        Click(w, "Star");
+        var star = e.Selected!;
+        // Greyed out in the menu, but the key says why nothing happens
+        Press(w, PhysicalKey.K, RawInputModifiers.Shift);
+        Assert.Contains("no keyframe at the playhead", Status());
+        Press(w, PhysicalKey.K, RawInputModifiers.Shift | RawInputModifiers.Control);
+        Assert.Contains("no keyframes", Status());
+        Press(w, PhysicalKey.K);
+        Assert.Single(star.KeyTimes);
+        Press(w, PhysicalKey.K, RawInputModifiers.Shift);
+        Assert.Empty(star.KeyTimes);
+
+        Press(w, PhysicalKey.ArrowRight, RawInputModifiers.Shift);
+        Press(w, PhysicalKey.ArrowRight);
+        Assert.Equal(1 + 1.0 / 30, e.Playhead, 6);
+        Press(w, PhysicalKey.ArrowLeft, RawInputModifiers.Shift);
+        Press(w, PhysicalKey.ArrowLeft);
+        Assert.Equal(0, e.Playhead, 6);
+        Press(w, PhysicalKey.End);
+        Assert.Equal(4, e.Playhead, 6);
+        Press(w, PhysicalKey.PageUp);
+        Assert.Equal(0, e.Playhead, 6);
+        Press(w, PhysicalKey.ArrowRight, RawInputModifiers.Shift);
+        Press(w, PhysicalKey.S);
+        Assert.Equal(2, e.Project.AllClips.Count());
+        Press(w, PhysicalKey.Z, RawInputModifiers.Control);
+        Assert.Single(e.Project.AllClips);
+        Press(w, PhysicalKey.Y, RawInputModifiers.Control);
+        Assert.Equal(2, e.Project.AllClips.Count());
+        e.Selected = e.Project.AllClips.First();
+        Press(w, PhysicalKey.C, RawInputModifiers.Control);
+        Press(w, PhysicalKey.End);
+        Press(w, PhysicalKey.V, RawInputModifiers.Control);
+        Assert.Equal(3, e.Project.AllClips.Count());
+        Press(w, PhysicalKey.Delete);
+        Assert.Equal(2, e.Project.AllClips.Count());
+        Press(w, PhysicalKey.Home);
+        Assert.Equal(0, e.Playhead, 6);
+        e.Dirty = false;            // or it would ask
+        Press(w, PhysicalKey.N, RawInputModifiers.Control);
+        await Settle();
+        Assert.Empty(e.Project.AllClips);
+
+        // Only what has no use in a text field goes on while typing
+        var commands = new Commands();
+        string ran = "";
+        commands.Add(new KeyGesture(Key.S), () => ran += "split ");
+        commands.Add(new KeyGesture(Key.S, KeyModifiers.Control), () => ran += "save ", whileTyping: true);
+        Assert.False(commands.Press(Key.S, KeyModifiers.None, typing: true));
+        Assert.True(commands.Press(Key.S, KeyModifiers.Control, typing: true));
+        Assert.True(commands.Press(Key.S, KeyModifiers.None, typing: false));
+        Assert.False(commands.Press(Key.S, KeyModifiers.Alt, typing: false));
+        Assert.Equal("save split ", ran);
+        Assert.Throws<ArgumentException>(() => commands.Add(new KeyGesture(Key.S), () => { }));     // no key does two things
+    });
+
+    [Fact]
     public void Undo_and_redo_lead_through_exactly_the_same_states()
     {
         var e = new Editor();

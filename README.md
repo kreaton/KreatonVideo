@@ -108,7 +108,7 @@ The app is built with Avalonia on .NET 10. Installs and updates use Velopack.
 | Folder | What's there |
 |---|---|
 | `src/KreatonVideo.Engine` | Project model, keyframes, drawing, decoding and encoding, sound mixing and recording. No user interface |
-| `src/KreatonVideo` | The program: `MainWindow`, `HeaderBar` (the title bar), `ClipList`, `PreviewControl`, `TimelineControl`, `ClipInfo` and `PropertiesPanel` |
+| `src/KreatonVideo` | The program: `MainWindow`, `Commands` (the menu and its keys), `ProjectFiles` (open, save, import, export), `HeaderBar` (the title bar), `ClipList`, `PreviewControl`, `TimelineControl`, `ClipInfo` and `PropertiesPanel` |
 | `src/KreatonVideo/BuildInfo`, `Updater`, `Program` | Version stamping, background updates and Velopack's start-up hook |
 | `tests/KreatonVideo.Tests` | xUnit tests: `ModelTests`, `MediaTests` for drawing, encoding and sound, and `WindowTests` for the real window with a simulated mouse |
 | `docs/PROJECT-FORMAT.md` | The project format. A test checks that every setting is described there |

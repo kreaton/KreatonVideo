@@ -319,7 +319,9 @@ public sealed class MediaTests(ITestOutputHelper output) : IDisposable
         output.WriteLine(string.Join("\n", d.File.Concat(d.Meta)));
         Assert.Null(d.Thumbnail);
         File.Delete(At("t.wav"));
-        Assert.Contains((await FileDetails.Read(tone)).File, x => x.Name == "Problem");
+        var gone = await FileDetails.Read(tone);
+        Assert.NotNull(gone.Problem);
+        Assert.Contains(("Problem", gone.Problem), gone.File);
     }
 
     [Fact]

@@ -12,8 +12,6 @@ namespace KreatonVideo;
 
 public sealed class MainWindow : Window
 {
-    static readonly FilePickerFileType ProjectType = new("Kreaton Video project") { Patterns = ["*.kvproj"] };
-
     readonly Editor _editor = new();
     readonly PreviewControl _preview;
     readonly TimelineControl _timeline;
@@ -24,11 +22,11 @@ public sealed class MainWindow : Window
     readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Foreground = Look.Dim, TextTrimming = TextTrimming.CharacterEllipsis };
     readonly ProgressBar _progress = new() { Width = 180, Maximum = 1, IsVisible = false };
     readonly HeaderBar _header;
-    readonly Button _play, _undo, _redo, _split, _remove, _export, _cancelExport;
-    readonly List<(MenuItem Item, Func<bool> Possible)> _sometimes = [];
+    readonly Button _play;
+    readonly Commands _commands = new();
+    readonly ProjectFiles _files;
     readonly MenuItem _recent = new() { Header = "Recent p_rojects" };
     readonly ClipList _clips;
-    CancellationTokenSource? _exporting;
     bool _closeNow;
 
     public Editor Editor => _editor;
@@ -47,28 +45,29 @@ public sealed class MainWindow : Window
         _preview = new PreviewControl(_editor);
         _timeline = new TimelineControl(_editor);
         _clips = new ClipList(_editor, _timeline);
-        _clips.Chosen += AddFromList;
-        _clips.AddAsked += AddToList;
+        _files = new ProjectFiles(this, _editor, _timeline, Pause, Say);
+        _clips.Chosen += _files.AddFromList;
+        _clips.AddAsked += _files.AddToList;
         _player = new AudioPlayer(() => _editor.Snapshot);
 
         _play = Tool("▶", "Play or pause (Space)", TogglePlay);
         _play.Width = 44;
-        _undo = Icons.Button(Icons.Undo, "Undo", "Undo (Ctrl+Z)", _editor.Undo);
-        _redo = Icons.Button(Icons.Redo, "Redo", "Redo (Ctrl+Y)", _editor.Redo);
-        _split = Icons.Button(Icons.Split, "Split", "Cut at the playhead: the selected clips, or all when none is selected (S)", Split);
-        _remove = Icons.Button(Icons.Remove, "Remove", "Remove the selected clips from the tracks. Their files stay on the disk (Delete)", () => _editor.RemoveMarked(false));
-        _export = HeaderBar.Tool(Icons.Picture(Icons.Export), "Export MP4", "Export MP4", "Save the finished video", Export);
-        _cancelExport = Tool("Cancel", "Stop the export", () => _exporting?.Cancel());
-        _cancelExport.IsVisible = false;
+        var undo = Icons.Button(Icons.Undo, "Undo", "Undo (Ctrl+Z)", _editor.Undo);
+        var redo = Icons.Button(Icons.Redo, "Redo", "Redo (Ctrl+Y)", _editor.Redo);
+        var split = Icons.Button(Icons.Split, "Split", "Cut at the playhead: the selected clips, or all when none is selected (S)", Split);
+        var remove = Icons.Button(Icons.Remove, "Remove", "Remove the selected clips from the tracks. Their files stay on the disk (Delete)", () => _editor.RemoveMarked(false));
+        var export = HeaderBar.Tool(Icons.Picture(Icons.Export), "Export MP4", "Export MP4", "Save the finished video", _files.Export);
+        var cancelExport = Tool("Cancel", "Stop the export", _files.CancelExport);
+        cancelExport.IsVisible = false;
         var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Look.Record, VerticalAlignment = VerticalAlignment.Center };
         _header = new HeaderBar(this, BuildMenu(),
         [
             HeaderBar.Tool(dot, "Record", "Record", "Record the screen or a window", Record),
-            HeaderBar.Tool(Icons.Picture(Icons.Import), "Import", "Import", "Add video, sound or pictures at the playhead", Import),
+            HeaderBar.Tool(Icons.Picture(Icons.Import), "Import", "Import", "Add video, sound or pictures at the playhead", _files.Import),
             HeaderBar.Separator(),
-            HeaderBar.Tool(Icons.Picture(Icons.Open), null, "Open", "Open a project (Ctrl+O)", Open),
-            HeaderBar.Tool(Icons.Picture(Icons.Save), null, "Save", "Save the project (Ctrl+S)", async () => await Save(false)),
-            _export,
+            HeaderBar.Tool(Icons.Picture(Icons.Open), null, "Open", "Open a project (Ctrl+O)", _files.Open),
+            HeaderBar.Tool(Icons.Picture(Icons.Save), null, "Save", "Save the project (Ctrl+S)", () => _ = _files.Save(false)),
+            export,
         ], ShowProject, HeaderBar.Tool(Icons.Picture(Icons.Info), null, "About", "About Kreaton Video (F1)", About));
         static Control Gap() => new Border { Width = 1, Height = 20, Background = Look.Line, Margin = new Thickness(6, 0) };
 
@@ -108,8 +107,8 @@ public sealed class MainWindow : Window
             Icons.Button(Icons.PreviousClip, "Previous clip", "Go to the start of the previous clip (Page Up)", () => GoToClip(false), showText: false),
             _play,
             Icons.Button(Icons.NextClip, "Next clip", "Go to the start of the next clip (Page Down)", () => GoToClip(true), showText: false) } };
-        var edits = new StackPanel { Orientation = Orientation.Horizontal, Children = { _split, _remove, _undo, _redo } };
-        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { moves, _time, Gap(), edits, Gap(), _progress, _cancelExport } };
+        var edits = new StackPanel { Orientation = Orientation.Horizontal, Children = { split, remove, undo, redo } };
+        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { moves, _time, Gap(), edits, Gap(), _progress, cancelExport } };
         DockPanel.SetDock(right, Dock.Right);
         DockPanel.SetDock(left, Dock.Left);
         _status.Margin = new Thickness(12, 0);
@@ -153,6 +152,12 @@ public sealed class MainWindow : Window
             Draw();
             UpdateState();
         };
+        _files.Progressed += v => _progress.Value = v;
+        _files.StateChanged += () => { _progress.IsVisible = cancelExport.IsVisible = _files.Exporting; UpdateState(); };
+        _commands.When(undo, () => _editor.CanUndo);
+        _commands.When(redo, () => _editor.CanRedo);
+        _commands.When(remove, () => _editor.Selected != null);
+        _commands.When(export, CanExport);
         _clock.Tick += (_, _) => Tick();
 
         DragDrop.SetAllowDrop(this, true);
@@ -160,8 +165,8 @@ public sealed class MainWindow : Window
         {
             // Read here, as the files are gone once the drop is over
             var paths = (e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
-            if (new Rect(_clips.Bounds.Size).Contains(e.GetPosition(_clips)) && !paths.Any(IsProject)) AddToList(paths);
-            else _ = OpenOrImport(paths);
+            if (new Rect(_clips.Bounds.Size).Contains(e.GetPosition(_clips)) && !paths.Any(ProjectFiles.IsProject)) _files.AddToList(paths);
+            else _ = _files.OpenOrImport(paths);
         });
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
         Closing += OnClosing;
@@ -169,8 +174,10 @@ public sealed class MainWindow : Window
         Recents.Changed += ShowRecent;
         ShowRecent();
         UpdateState();
-        if (files.Length > 0) Opened += (_, _) => _ = OpenOrImport(files);
+        if (files.Length > 0) Opened += (_, _) => _ = _files.OpenOrImport(files);
     }
+
+    bool CanExport() => !_files.Exporting && _editor.Project.Duration > 0;
 
     /// <summary>The panel at the right is about the project when nothing is selected.</summary>
     void ShowProject() => _editor.Selected = null;
@@ -179,38 +186,38 @@ public sealed class MainWindow : Window
     {
         static KeyGesture On(Key key, KeyModifiers with = KeyModifiers.None) => new(key, with);
         const KeyModifiers ctrl = KeyModifiers.Control, shift = KeyModifiers.Shift;
-        MenuItem Item(string text, Action action, KeyGesture? key = null, Func<bool>? possible = null)
-        {
-            var item = new MenuItem { Header = text, InputGesture = key };     // only shown: OnKey handles the keys
-            item.Click += (_, _) => action();
-            if (possible != null) _sometimes.Add((item, possible));
-            return item;
-        }
+        MenuItem Item(string text, Action run, KeyGesture? key = null, Func<bool>? possible = null, bool whileTyping = false) => _commands.Item(text, run, key, possible, whileTyping);
         MenuItem Top(string text, params Control[] items) => new() { Header = text, ItemsSource = items };
         bool animated() => _editor.Marked is [_];
         void Page(string url) => _ = Launcher.LaunchUriAsync(new Uri(url));
+        // Keys that are in no menu
+        void Step(Func<double> seconds) { Pause(); _editor.Playhead += seconds(); }
+        _commands.Add(On(Key.Left), () => Step(() => -1.0 / _editor.Project.Fps));
+        _commands.Add(On(Key.Right), () => Step(() => 1.0 / _editor.Project.Fps));
+        _commands.Add(On(Key.Left, shift), () => Step(() => -1));
+        _commands.Add(On(Key.Right, shift), () => Step(() => 1));
         return new Menu { ItemsSource = new[]
         {
             Top("_File",
-                Item("_New project", New, On(Key.N, ctrl)), Item("_Open project…", Open, On(Key.O, ctrl)), _recent,
-                Item("_Save", () => _ = Save(false), On(Key.S, ctrl)), Item("Save _as…", () => _ = Save(true), On(Key.S, ctrl | shift)), Item("Pro_ject settings", ShowProject), new Separator(),
-                Item("_Record the screen…", Record), Item("_Import…", Import), Item("Add to the clip _list…", AddToList),
-                Item("_Export MP4…", Export, possible: () => _exporting == null && _editor.Project.Duration > 0), new Separator(), Item("E_xit", Close)),
+                Item("_New project", _files.New, On(Key.N, ctrl), whileTyping: true), Item("_Open project…", _files.Open, On(Key.O, ctrl), whileTyping: true), _recent,
+                Item("_Save", () => _ = _files.Save(false), On(Key.S, ctrl), whileTyping: true), Item("Save _as…", () => _ = _files.Save(true), On(Key.S, ctrl | shift), whileTyping: true), Item("Pro_ject settings", ShowProject), new Separator(),
+                Item("_Record the screen…", Record), Item("_Import…", _files.Import), Item("Add to the clip _list…", _files.AddToList),
+                Item("_Export MP4…", _files.Export, possible: CanExport), new Separator(), Item("E_xit", Close)),
             Top("_Edit",
                 Item("_Undo", _editor.Undo, On(Key.Z, ctrl), () => _editor.CanUndo), Item("_Redo", _editor.Redo, On(Key.Y, ctrl), () => _editor.CanRedo), new Separator(),
                 Item("_Copy", Copy, On(Key.C, ctrl), () => _editor.Selected != null), Item("_Paste at the playhead", Paste, On(Key.V, ctrl), () => _copied != null), new Separator(),
                 Item("_Split at the playhead", Split, On(Key.S)), Item("Remo_ve", () => _editor.RemoveMarked(false), On(Key.Delete), () => _editor.Selected != null),
                 Item("Remove and close the _gap", () => _editor.RemoveMarked(true), On(Key.Delete, shift), () => _editor.Selected != null), new Separator(),
                 Item("Add _keyframe", () => _editor.AddKeyframe(), On(Key.K), animated),
-                Item("Re_move keyframe", () => _editor.RemoveKeyframe(), On(Key.K, shift), () => _editor.Marked is [var v] && _editor.KeyAtPlayhead(v) != null),
-                Item("Remove _all keyframes", () => _editor.ClearKeyframes(), On(Key.K, ctrl | shift), () => _editor.Marked is [var v] && v.KeyTimes.Any())),
+                Item("Re_move keyframe", () => { if (!_editor.RemoveKeyframe()) Say("The selected clip has no keyframe at the playhead."); }, On(Key.K, shift), () => _editor.Marked is [var v] && _editor.KeyAtPlayhead(v) != null),
+                Item("Remove _all keyframes", () => { if (!_editor.ClearKeyframes()) Say("The selected clip has no keyframes."); }, On(Key.K, ctrl | shift), () => _editor.Marked is [var v] && v.KeyTimes.Any())),
             Top("_Play",
                 Item("_Play or pause", TogglePlay, On(Key.Space)), new Separator(),
                 Item("Go to the _start", GoToStart, On(Key.Home)), Item("Go to the _end", GoToEnd, On(Key.End)),
                 Item("Pre_vious clip", () => GoToClip(false), On(Key.PageUp)), Item("_Next clip", () => GoToClip(true), On(Key.PageDown))),
             Top("_Help",
                 Item("_Project page", () => Page(BuildInfo.RepoUrl)), Item("_What's new", () => Page(BuildInfo.RepoUrl + "/releases")), Item("_Report a problem", () => Page(BuildInfo.RepoUrl + "/issues")),
-                new Separator(), Item("_About and updates", About, On(Key.F1))),
+                new Separator(), Item("_About and updates", About, On(Key.F1), whileTyping: true)),
         } };
     }
 
@@ -220,7 +227,7 @@ public sealed class MainWindow : Window
         await new AboutWindow(this).ShowDialog(this);
     }
 
-    static Button Tool(string text, string tip, Action action)
+    internal static Button Tool(string text, string tip, Action action)
     {
         var b = new Button { Content = text, Margin = new Thickness(2), HorizontalContentAlignment = HorizontalAlignment.Center, Focusable = false };
         ToolTip.SetTip(b, tip);
@@ -245,11 +252,7 @@ public sealed class MainWindow : Window
     {
         static string Clock(double t) => $"{(int)t / 60}:{t % 60:00.00}";
         _time.Text = $"{Clock(_editor.Playhead)} / {Clock(_editor.Project.Duration)}";
-        _undo.IsEnabled = _editor.CanUndo;
-        _redo.IsEnabled = _editor.CanRedo;
-        _remove.IsEnabled = _editor.Selected != null;
-        foreach (var (item, possible) in _sometimes) item.IsEnabled = possible();
-        _export.IsEnabled = _exporting == null && _editor.Project.Duration > 0;
+        _commands.Refresh();
         string name = _editor.FilePath == null ? "Untitled" : Path.GetFileNameWithoutExtension(_editor.FilePath);
         _header.Project = name + (_editor.Dirty ? " *" : "");
         Title = $"{_header.Project} – Kreaton Video";               // for the taskbar
@@ -369,137 +372,12 @@ public sealed class MainWindow : Window
 
     void OnKey(object? sender, KeyEventArgs e)
     {
-        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control), shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         if (e.Source is MenuItem) return;       // arrows, letters and space belong to an open menu
-        if (ctrl && e.Key is Key.S or Key.O or Key.N || e.Key == Key.F1)
-        {
-            if (!ctrl && e.Key != Key.F1) return;
-            switch (e.Key)
-            {
-                case Key.S: _ = Save(shift); break;
-                case Key.O: Open(); break;
-                case Key.N: New(); break;
-                default: About(); break;
-            }
-            e.Handled = true;
-            return;
-        }
         // Letters and arrows belong to the field that is being typed in
-        if (FocusManager?.GetFocusedElement() is TextBox) return;
-        double frame = 1.0 / _editor.Project.Fps;
-        switch (e.Key)
-        {
-            case Key.Space: TogglePlay(); break;
-            case Key.S: Split(); break;
-            case Key.K when ctrl && shift: if (!_editor.ClearKeyframes()) Say("The selected clip has no keyframes."); break;
-            case Key.K when shift: if (!_editor.RemoveKeyframe()) Say("The selected clip has no keyframe at the playhead."); break;
-            case Key.K when !ctrl: _editor.AddKeyframe(); break;
-            case Key.PageUp: GoToClip(false); break;
-            case Key.PageDown: GoToClip(true); break;
-            case Key.Delete: _editor.RemoveMarked(shift); break;
-            case Key.C when ctrl: Copy(); break;
-            case Key.V when ctrl: Paste(); break;
-            case Key.Z when ctrl: _editor.Undo(); break;
-            case Key.Y when ctrl: _editor.Redo(); break;
-            case Key.Left: Pause(); _editor.Playhead -= shift ? 1 : frame; break;
-            case Key.Right: Pause(); _editor.Playhead += shift ? 1 : frame; break;
-            case Key.Home: GoToStart(); break;
-            case Key.End: GoToEnd(); break;
-            default: return;
-        }
-        e.Handled = true;
+        if (_commands.Press(e.Key, e.KeyModifiers, typing: FocusManager?.GetFocusedElement() is TextBox)) e.Handled = true;
     }
 
     // ---- Files ----
-
-    static bool IsProject(string path) => path.EndsWith(".kvproj", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>Opens what was dropped on the window or given at the start: a project, and any number of other files to add to it.</summary>
-    async Task OpenOrImport(IReadOnlyList<string> paths)
-    {
-        var projects = paths.Where(p => IsProject(p)).ToList();
-        if (projects.Count > 1) { Say("Only one project can be open at a time.", true); return; }
-        if (projects.Count == 1 && (!await MayDiscard() || !OpenFile(projects[0]))) return;
-        ImportFiles([.. paths.Except(projects)]);
-    }
-
-    /// <summary>Adds files one after another from the playhead on, as one step to undo.</summary>
-    void ImportFiles(IReadOnlyList<string> paths)
-    {
-        if (paths.Count == 0) return;
-        var problems = new List<string>();
-        var (parts, clips) = Importer.ReadFiles(_editor.Project, paths, _editor.Playhead, (path, e) => problems.Add($"{Path.GetFileName(path)} could not be added: {e.Message}"));
-        if (clips.Count > 0)
-        {
-            bool first = !_editor.Project.AllClips.Any();
-            _editor.Edit(() => _editor.Project.Merge(parts));
-            // With the pictures selected, a transition for all of them is one click away
-            var seen = clips.Where(c => c is VisualClip).ToList();
-            _editor.Mark(seen.Count > 0 ? seen : clips);
-            if (first) _timeline.Fit();
-        }
-        string added = clips.Count switch { 0 => "", 1 => $"Added {clips[0].Name}. ", _ => $"Added {clips.Count} files. " };
-        Say((added + string.Join(" ", problems)).Trim(), problems.Count > 0);
-    }
-
-    async void Import() => ImportFiles(await PickFiles());
-
-    async void AddToList() => AddToList(await PickFiles());
-
-    /// <summary>Adds files to the clip list only, for later.</summary>
-    void AddToList(IReadOnlyList<string> paths)
-    {
-        var items = new List<LibraryItem>();
-        var problems = new List<string>();
-        foreach (string path in paths)
-        {
-            try { items.Add(Importer.Read(_editor.Project, path)); }
-            catch (Exception e) { problems.Add($"{Path.GetFileName(path)} could not be added: {e.Message}"); }
-        }
-        var known = _editor.Project.Library.SelectMany(i => i.Paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        int there = items.RemoveAll(i => i.Paths.Any(known.Contains));
-        if (items.Count > 0) _editor.Edit(() => items.ForEach(i => _editor.Project.Remember(i)));
-        string added = items.Count switch { 0 => "", 1 => $"Added {items[0].Name} to the clip list. ", _ => $"Added {items.Count} files to the clip list. " };
-        if (there > 0) added += there == 1 ? "One file was there already. " : $"{there} files were there already. ";
-        if (paths.Count > 0) Say((added + string.Join(" ", problems)).Trim(), problems.Count > 0);
-    }
-
-    void AddFromList(LibraryItem item, double time, KreatonVideo.Engine.Track? track)
-    {
-        bool first = !_editor.Project.AllClips.Any();
-        Clip? clip = null;
-        _editor.Edit(() => clip = Importer.Add(_editor.Project, item, time, track));
-        _editor.Selected = clip;
-        if (first) _timeline.Fit();
-        Say($"Added {item.Name}");
-    }
-
-    async Task<IReadOnlyList<string>> PickFiles()
-    {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "Add video, sound or pictures", AllowMultiple = true,
-            FileTypeFilter = [new FilePickerFileType("Video, sound and pictures") { Patterns = Importer.Patterns }, FilePickerFileTypes.All],
-        });
-        return [.. files.Select(f => f.TryGetLocalPath()).OfType<string>()];
-    }
-
-    async void New()
-    {
-        if (!await MayDiscard()) return;
-        Pause();
-        _editor.Load(new Project(), null);
-        _timeline.Fit();
-        UpdateState();
-        Say("");
-    }
-
-    async void Open()
-    {
-        if (!await MayDiscard()) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Open project", FileTypeFilter = [ProjectType] });
-        if (files.Count > 0 && files[0].TryGetLocalPath() is { } path) OpenFile(path);
-    }
 
     void ShowRecent()
     {
@@ -508,11 +386,7 @@ public sealed class MainWindow : Window
         {
             // An underscore would underline the next letter
             var item = new MenuItem { Header = $"{Path.GetFileNameWithoutExtension(path)}  –  {Path.GetDirectoryName(path)}".Replace("_", "__") };
-            item.Click += async (_, _) =>
-            {
-                if (!File.Exists(path)) { Recents.Remove(path); Say($"{path} is no longer there.", true); }
-                else if (await MayDiscard()) OpenFile(path);
-            };
+            item.Click += (_, _) => _files.OpenRecent(path);
             items.Add(item);
         }
         _recent.IsEnabled = items.Count > 0;
@@ -520,82 +394,6 @@ public sealed class MainWindow : Window
         clear.Click += (_, _) => Recents.Clear();
         if (items.Count > 0) items.AddRange([new Separator(), clear]);
         _recent.ItemsSource = items;
-    }
-
-    bool OpenFile(string path)
-    {
-        try
-        {
-            Pause();
-            _editor.Load(Project.FromJson(File.ReadAllText(path)), path);
-            _timeline.Fit();
-            UpdateState();
-            Recents.Add(path);
-            var missing = _editor.Project.Library.SelectMany(i => i.Paths).Where(p => !File.Exists(p)).Distinct().Select(Path.GetFileName).ToList();
-            Say(missing.Count == 0 ? "" : "Files not found: " + string.Join(", ", missing), missing.Count > 0);
-            return true;
-        }
-        catch (Exception e) { Say($"The project could not be opened: {e.Message}", true); return false; }
-    }
-
-    async Task<bool> Save(bool asNew)
-    {
-        string? path = asNew ? null : _editor.FilePath;
-        if (path == null)
-        {
-            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-            {
-                Title = "Save project", DefaultExtension = "kvproj", FileTypeChoices = [ProjectType], SuggestedFileName = "My video",
-            });
-            path = file?.TryGetLocalPath();
-            if (path == null) return false;
-        }
-        try
-        {
-            // Written next to it first, so that a full disk can't spoil the project that is there
-            string temporary = path + ".tmp";
-            int revision = _editor.Revision;
-            await File.WriteAllTextAsync(temporary, _editor.Project.ToJson());
-            File.Move(temporary, path, true);
-            _editor.Saved(path, revision);
-            Recents.Add(path);
-            UpdateState();
-            Say("Saved");
-            return true;
-        }
-        catch (Exception e) { Say($"The project could not be saved: {e.Message}", true); return false; }
-    }
-
-    async void Export()
-    {
-        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-        {
-            Title = "Export video", DefaultExtension = "mp4", FileTypeChoices = [new FilePickerFileType("MP4 video") { Patterns = ["*.mp4"] }],
-            SuggestedFileName = _editor.FilePath == null ? "My video" : Path.GetFileNameWithoutExtension(_editor.FilePath),
-        });
-        if (file?.TryGetLocalPath() is not { } path) return;
-        if (_editor.Project.Library.SelectMany(i => i.Paths).Any(used => string.Equals(Path.GetFullPath(used), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)))
-        {
-            Say("That file is used in the project. Choose another name for the export.", true);
-            return;
-        }
-        Pause();
-        _exporting = new CancellationTokenSource();
-        _progress.IsVisible = _cancelExport.IsVisible = true;
-        _progress.Value = 0;
-        UpdateState();
-        Say("Exporting…");
-        try
-        {
-            await Exporter.Export(_editor.Project, path, new Progress<double>(v => _progress.Value = v), _exporting.Token);
-            Say($"Exported to {path}");
-        }
-        catch (OperationCanceledException) { Say("Export cancelled"); }
-        catch (Exception e) { Say($"The export failed: {e.Message}", true); }
-        _exporting.Dispose();
-        _exporting = null;
-        _progress.IsVisible = _cancelExport.IsVisible = false;
-        UpdateState();
     }
 
     async void Record()
@@ -623,34 +421,12 @@ public sealed class MainWindow : Window
 
     async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (_closeNow || !_editor.Dirty && _exporting == null) return;
+        if (_closeNow || !_editor.Dirty && !_files.Exporting) return;
         e.Cancel = true;
-        if (!await MayDiscard()) { Updater.CloseCancelled(); return; }
-        _exporting?.Cancel();
-        while (_exporting != null) await Task.Delay(50);     // lets the export clean up its unfinished file
+        if (!await _files.MayDiscard()) { Updater.CloseCancelled(); return; }
+        _files.CancelExport();
+        while (_files.Exporting) await Task.Delay(50);     // lets the export clean up its unfinished file
         _closeNow = true;
         Close();
-    }
-
-    async Task<bool> MayDiscard()
-    {
-        if (!_editor.Dirty) return true;
-        var ask = new Window
-        {
-            Title = "Kreaton Video", Icon = App.Icon, SizeToContent = SizeToContent.WidthAndHeight, CanResize = false, Background = Look.Panel,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
-        };
-        Button Answer(string text, bool? value) => Tool(text, text, () => ask.Close(value));
-        ask.Content = new StackPanel
-        {
-            Margin = new Thickness(20), Spacing = 16,
-            Children =
-            {
-                new TextBlock { Text = "Save the changes to the project?" },
-                new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                    Children = { Answer("Save", true), Answer("Don't save", false), Answer("Cancel", null) } },
-            },
-        };
-        return await ask.ShowDialog<bool?>(this) switch { true => await Save(false) && !_editor.Dirty, false => true, _ => false };
     }
 }

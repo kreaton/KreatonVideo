@@ -66,16 +66,15 @@ public sealed class ClipInfo : Popup
 
         var details = await Details(clip, path);
         if (Child != panel) return;                                 // the mouse is on another clip by now
-        string? Get(string name) => details.File.Concat(details.Meta).Where(x => x.Name == name).Select(x => x.Value).FirstOrDefault();
         void Joined(params string?[] parts)
         {
             if (string.Join("  ·  ", parts.Where(p => p != null)) is { Length: > 0 } text) Line(text, Look.Dim);
         }
-        if (Get("Problem") is { } problem) Line(problem, Look.Key);
-        Joined(Get("File"));
-        Joined(Get("Type"), Get("Size"));
-        Joined(Get("Picture size"), Get("Length") is { } length ? $"the whole file is {length}" : null);
-        if (Get("Taken") is { } taken) Joined($"Taken {taken}");
+        if (details.Problem is { } problem) Line(problem, Look.Key);
+        Joined(details.Name);
+        Joined(details.Type, details.Size);
+        Joined(details.PictureSize, details.Length is { } length ? $"the whole file is {length}" : null);
+        if (details.Taken is { } taken) Joined($"Taken {taken:g}");
         if (details.Thumbnail is { } png) (picture.Source, picture.IsVisible) = (new Bitmap(new MemoryStream(png)), true);
     }
 
@@ -90,7 +89,7 @@ public sealed class ClipInfo : Popup
             _ => new ImageClip { Path = path },
         };
         var key = (path, part is VideoClip p ? p.In : 0, part is VideoClip d ? d.Duration : 0, File.GetLastWriteTimeUtc(path));
-        if (_known.TryGetValue(key, out var known) && !(known.IsCompletedSuccessfully && known.Result.File.Any(x => x.Name == "Problem"))) return known;
+        if (_known.TryGetValue(key, out var known) && !(known.IsCompletedSuccessfully && known.Result.Problem != null)) return known;
         if (_known.Count >= 60) _known.Clear();
         return _known[key] = FileDetails.Read(new LibraryItem { Name = clip.Name, Clips = [part] });
     }
