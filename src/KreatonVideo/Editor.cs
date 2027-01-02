@@ -5,8 +5,13 @@ namespace KreatonVideo;
 /// <summary>The open project, what is selected in it and the way back through the changes.</summary>
 public sealed class Editor
 {
-    readonly Stack<string> _undo = new(), _redo = new();
-    string? _before, _mergeKey;
+    /// <summary>How many changes can be undone.</summary>
+    public const int MaxUndo = 500;
+
+    readonly List<Project> _undo = [], _redo = [];      // snapshots, the last one first to go back to
+    readonly Snapshots _snapshots = new();
+    Project? _before;
+    string? _mergeKey;
     long _mergeTime;
     List<Guid> _marked = [];
     double _playhead;
@@ -126,7 +131,7 @@ public sealed class Editor
     /// <summary>Remembers the project before a change that is made in steps, such as a drag.</summary>
     public void Begin()
     {
-        _before = Project.ToJson();
+        _before = Snapshot;
         _mergeKey = null;
     }
 
@@ -135,14 +140,15 @@ public sealed class Editor
     {
         if (_before != null)
         {
-            _undo.Push(_before);
+            _undo.Add(_before);
+            if (_undo.Count > MaxUndo) _undo.RemoveAt(0);
             _redo.Clear();
             _before = null;
         }
         Dirty = true;
         Revision++;
         Project.CompleteLibrary();
-        Snapshot = Project.Clone();
+        Snapshot = _snapshots.Take(Project);
         if (_listed != null && !Project.Library.Contains(_listed)) Listed = null;
         Changed?.Invoke();
     }
@@ -168,14 +174,16 @@ public sealed class Editor
     public void Undo() => Step(_undo, _redo);
     public void Redo() => Step(_redo, _undo);
 
-    void Step(Stack<string> from, Stack<string> to)
+    void Step(List<Project> from, List<Project> to)
     {
         if (from.Count == 0) return;
-        to.Push(Project.ToJson());
-        _before = _mergeKey = null;
+        to.Add(Snapshot);
+        var snapshot = from[^1];
+        from.RemoveAt(from.Count - 1);
+        (_before, _mergeKey) = (null, null);
         Dirty = true;
         Revision++;
-        Replace(Project.FromJson(from.Pop()));
+        Replace(_snapshots.Restore(snapshot), snapshot);
     }
 
     /// <summary>The project was written to a file as it was at a revision. What was changed while it was being written is still to be saved.</summary>
@@ -184,19 +192,19 @@ public sealed class Editor
     public void Load(Project project, string? path)
     {
         _undo.Clear(); _redo.Clear();
-        _before = _mergeKey = null;
+        (_before, _mergeKey) = (null, null);
         (_marked, FilePath, Dirty) = ([], path, false);
         project.CompleteLibrary();
-        Replace(project);
+        Replace(project, _snapshots.Take(project));
         Playhead = 0;
     }
 
-    void Replace(Project project)
+    void Replace(Project project, Project snapshot)
     {
         // The same file in the other project, when it is there
         if (_listed != null) _listed = project.Library.Find(i => i.Paths.Intersect(_listed.Paths, StringComparer.OrdinalIgnoreCase).Any());
         Project = project;
-        Snapshot = project.Clone();
+        Snapshot = snapshot;
         SelectionChanged?.Invoke();
         Changed?.Invoke();
     }

@@ -5,6 +5,65 @@ namespace KreatonVideo.Tests;
 
 public class ModelTests
 {
+    /// <summary>Gives every setting that can be written another value than it has by itself, all the way down.</summary>
+    static void ChangeAll(object o)
+    {
+        foreach (var p in o.GetType().GetProperties().Where(p => p is { CanRead: true, CanWrite: true } && !p.IsDefined(typeof(System.Text.Json.Serialization.JsonIgnoreAttribute), false)))
+            switch (p.GetValue(o))
+            {
+                case int n: p.SetValue(o, n + 2); break;
+                case double d: p.SetValue(o, d + 0.123456789); break;
+                case bool b: p.SetValue(o, !b); break;
+                case Enum: p.SetValue(o, Enum.GetValues(p.PropertyType).GetValue(1)); break;
+                case string s: p.SetValue(o, s + "æ"); break;
+                case null when p.PropertyType == typeof(string): p.SetValue(o, "x"); break;
+                case List<Keyframe> keys: keys.Add(new Keyframe { Time = 0.1, Value = 2, Easing = Easing.Bounce }); break;
+                case List<double> numbers: numbers.Add(1.5); break;
+                case Guid or null or System.Collections.IEnumerable: break;
+                case var inner: ChangeAll(inner); break;
+            }
+    }
+
+    [Fact]
+    public void Snapshots_hold_everything_and_share_what_stays_the_same()
+    {
+        var p = new Project();
+        Clip[] clips = [new VideoClip(), new ImageClip(), new ShapeClip(), new AudioClip()];
+        foreach (var c in clips)
+        {
+            ChangeAll(c);
+            var track = p.AddTrack(c is AudioClip ? TrackKind.Audio : TrackKind.Visual);
+            track.Add(c);
+            ChangeAll(track);
+        }
+        ChangeAll(p);
+        p.Library.Add(new LibraryItem { Name = "file", Clips = [new VideoClip { Path = "a.mp4" }] });
+        var snapshots = new Snapshots();
+        var one = snapshots.Take(p);
+        string before = p.ToJson();
+        Assert.Equal(before, one.ToJson());
+        Assert.Empty(one.AllClips.Intersect(p.AllClips));
+
+        // Only what changes is copied, and the earlier snapshot stays as it was
+        clips[2].Name = "other";
+        p.Tracks[0].Off = !p.Tracks[0].Off;
+        var two = snapshots.Take(p);
+        Assert.Equal(p.ToJson(), two.ToJson());
+        Assert.Equal(before, one.ToJson());
+        Assert.Equal([true, true, false, true], one.AllClips.Zip(two.AllClips, ReferenceEquals));
+        Assert.Same(one.Library[0], two.Library[0]);
+
+        // Going back gives objects that can be changed without touching the snapshot, and goes on sharing with it
+        var back = snapshots.Restore(one);
+        Assert.Equal(before, back.ToJson());
+        Assert.Empty(back.AllClips.Intersect(one.AllClips));
+        ((VideoClip)back.AllClips.First()).Cursor.Scale = 9;
+        var three = snapshots.Take(back);
+        Assert.Equal(back.ToJson(), three.ToJson());
+        Assert.Equal(before, one.ToJson());
+        Assert.Equal([false, true, true, true], one.AllClips.Zip(three.AllClips, ReferenceEquals));
+    }
+
     [Fact]
     public void Animated_value_moves_between_keyframes_and_holds_outside()
     {

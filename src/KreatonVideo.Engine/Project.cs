@@ -52,6 +52,15 @@ public sealed class Project
 
     public Project Clone() => FromJson(ToJson());
 
+    /// <summary>The same project with other objects for its clips and files. All plain settings come along by themselves; a new list or object needs a line here.</summary>
+    internal Project With(Func<Clip, Clip> clip, Func<LibraryItem, LibraryItem> file)
+    {
+        var copy = (Project)MemberwiseClone();
+        copy.Tracks = [.. Tracks.Select(t => t.With(clip))];
+        copy.Library = [.. Library.Select(file)];
+        return copy;
+    }
+
     /// <summary>Puts a clip on the first track of the kind with room for it, adding a track when none has.</summary>
     public Track Place(Clip clip, TrackKind kind)
     {
@@ -146,6 +155,13 @@ public sealed class Track
     public bool Off { get; set; }
     public double Volume { get; set; } = 1;
     public List<Clip> Clips { get; set; } = [];
+
+    internal Track With(Func<Clip, Clip> clip)
+    {
+        var copy = (Track)MemberwiseClone();
+        copy.Clips = [.. Clips.Select(clip)];
+        return copy;
+    }
 
     const double Slack = 0.0005;
 

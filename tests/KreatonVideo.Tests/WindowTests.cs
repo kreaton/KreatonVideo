@@ -951,6 +951,50 @@ public sealed class WindowTests : IDisposable
     });
 
     [Fact]
+    public void Undo_and_redo_lead_through_exactly_the_same_states()
+    {
+        var e = new Editor();
+        var random = new Random(7);
+        var states = new List<string> { e.Project.ToJson() };
+        for (int i = 0; i < 150; i++)
+        {
+            var clips = e.Project.AllClips.ToList();
+            void Any(Action<Clip> change) { if (clips.Count > 0) change(clips[random.Next(clips.Count)]); }
+            switch (random.Next(8))
+            {
+                case 0 or 1: e.Edit(() => e.Project.Place(ShapeClip.Create((ShapeKind)random.Next(11), e.Project, random.Next(60)), TrackKind.Visual)); break;
+                case 2: e.Edit(() => e.Project.Place(new AudioClip { Path = $"{random.Next(5)}.wav", Start = random.Next(60), SourceDuration = 5 }, TrackKind.Audio)); break;
+                case 3: e.Edit(() => Any(c => c.SetKeyframe(random.NextDouble() * 3))); break;
+                case 4: e.Edit(() => Any(c => e.Project.Split(c, c.Start + 1))); break;
+                case 5: e.Edit(() => Any(c => e.Project.Remove([c], true))); break;
+                case 6: e.Edit(() => e.Project.Tracks.ForEach(t => t.Off = !t.Off)); break;
+                default:                                            // a drag: several steps that are undone as one
+                    e.Begin();
+                    for (int k = 0; k < 3; k++) { Any(c => c.Duration += 0.01); e.Touch(); }
+                    break;
+            }
+            Assert.Equal(e.Project.ToJson(), e.Snapshot.ToJson());
+            states.Add(e.Project.ToJson());
+        }
+        for (int round = 0; round < 2; round++)
+        {
+            for (int i = states.Count - 2; i >= 0; i--) { e.Undo(); Assert.Equal(states[i], e.Project.ToJson()); Assert.Equal(states[i], e.Snapshot.ToJson()); }
+            Assert.False(e.CanUndo);
+            for (int i = 1; i < states.Count; i++) { e.Redo(); Assert.Equal(states[i], e.Project.ToJson()); }
+            Assert.False(e.CanRedo);
+        }
+
+        // A change after going back ends the way forward, and the oldest steps are dropped in the end
+        e.Undo();
+        e.Edit(() => e.Project.Fps = 50);
+        Assert.False(e.CanRedo);
+        for (int i = 0; i < Editor.MaxUndo + 20; i++) e.Edit(() => e.Project.Width = 1000 + i);
+        int steps = 0;
+        for (; e.CanUndo; steps++) e.Undo();
+        Assert.Equal((Editor.MaxUndo, 1019), (steps, e.Project.Width));
+    }
+
+    [Fact]
     public void Changes_made_while_saving_are_still_to_be_saved()
     {
         var e = new Editor();
