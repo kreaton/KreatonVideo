@@ -55,6 +55,8 @@ public sealed class TimelineControl : Control
     /// <summary>Where a track is now, for the field its name is typed in. Null when it is gone.</summary>
     internal double? RowTop(Track track) => Rows.IndexOf(track) is >= 0 and var row ? RowY(row) : null;
     internal event Action<Track>? RenameAsked;
+    /// <summary>The mouse is over a clip, which is shown at this place, or over none.</summary>
+    internal event Action<Clip?, Rect>? Hovered;
 
     /// <summary>Another part of the tracks is shown, or there is more or less of them.</summary>
     public event Action? ViewChanged;
@@ -62,6 +64,7 @@ public sealed class TimelineControl : Control
     void Moved()
     {
         _scrollY = Math.Clamp(_scrollY, 0, MaxScrollY);
+        Hovered?.Invoke(null, default);
         InvalidateVisual();
         ViewChanged?.Invoke();
     }
@@ -284,6 +287,7 @@ public sealed class TimelineControl : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        Hovered?.Invoke(null, default);
         Focus();
         var p = e.GetPosition(this);
         var buttons = e.GetCurrentPoint(this).Properties;
@@ -423,12 +427,14 @@ public sealed class TimelineControl : Control
             var over = p.X < Header && p.Y >= Ruler && RowAt(p.Y) is var at && at < Rows.Count ? Rows[at] : null;
             string? tip = over == null ? null : p.X >= SwitchX ? $"{SwitchName(over)} this track" : $"{over.Name}: drag to move the track, double-click to rename it";
             if (!Equals(ToolTip.GetTip(this), tip)) ToolTip.SetTip(this, tip);
+            var (mode, under, _) = Hit(p);
+            Hovered?.Invoke(under, new Rect(p.X, RowY(RowAt(p.Y)), 1, RowHeight));
             if (over != null)
             {
                 Cursor = new Cursor(p.X >= SwitchX ? StandardCursorType.Hand : p.X < NameX ? StandardCursorType.SizeNorthSouth : StandardCursorType.Arrow);
                 return;
             }
-            Cursor = new Cursor(Hit(p).Mode switch
+            Cursor = new Cursor(mode switch
             {
                 Mode.TrimLeft or Mode.TrimRight => StandardCursorType.SizeWestEast,
                 Mode.Key => StandardCursorType.Hand,
@@ -508,6 +514,12 @@ public sealed class TimelineControl : Control
         InvalidateVisual();
     }
 
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        Hovered?.Invoke(null, default);
+    }
+
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
@@ -577,7 +589,7 @@ public sealed class TimelineView : Grid
         var down = new ScrollBar { Orientation = Orientation.Vertical, Visibility = ScrollBarVisibility.Visible, AllowAutoHide = false, Margin = new Thickness(0, TimelineControl.Ruler, 0, 0) };
         SetRow(across, 1);
         SetColumn(down, 1);
-        Children.AddRange([tracks, across, down]);
+        Children.AddRange([tracks, across, down, new ClipInfo(tracks)]);
 
         // The name of a track is typed right where it stands
         Track? renamed = null;

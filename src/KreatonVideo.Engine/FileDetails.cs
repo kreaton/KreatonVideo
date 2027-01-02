@@ -32,7 +32,7 @@ public sealed record FileDetails(byte[]? Thumbnail, IReadOnlyList<(string Name, 
             if (size.Width > 0) file.Add(("Picture size", $"{size.Width} × {size.Height}"));
         }
         catch (Exception e) { file.Add(("Problem", e.Message)); }
-        if (item.Main is not ImageClip) file.Add(("Length", $"{(int)item.Main.Duration / 60}:{item.Main.Duration % 60:00.0}"));
+        if (item.Main is IMediaClip { SourceDuration: var length }) file.Add(("Length", $"{(int)length / 60}:{length % 60:00.0}"));
         return new FileDetails(thumbnail, file, About(known));
     });
 
@@ -50,8 +50,8 @@ public sealed record FileDetails(byte[]? Thumbnail, IReadOnlyList<(string Name, 
     {
         var info = MediaInfo.Read(video.Path);
         if (!info.HasVideo) return (null, default);
-        // Drawn as in the project, so that upright video stands up. The very first frame is often black
-        var clip = new VideoClip { Path = video.Path, Duration = video.Duration, SourceDuration = video.Duration, X = new(info.Width / 2.0), Y = new(info.Height / 2.0), Width = new(info.Width), Height = new(info.Height) };
+        // Drawn as in the project, so that upright video stands up. A little into the clip, as the very first frame is often black
+        var clip = new VideoClip { Path = video.Path, Duration = video.SourceDuration, SourceDuration = video.SourceDuration, X = new(info.Width / 2.0), Y = new(info.Height / 2.0), Width = new(info.Width), Height = new(info.Height) };
         var project = new Project { Width = info.Width, Height = info.Height };
         project.Place(clip, TrackKind.Visual);
         float k = Math.Min(1, Math.Min((float)Widest / info.Width, (float)Highest / info.Height));
@@ -59,7 +59,7 @@ public sealed record FileDetails(byte[]? Thumbnail, IReadOnlyList<(string Name, 
         return (Draw(info.Width * k, info.Height * k, c =>
         {
             c.Scale(k);
-            new Compositor(library).Render(c, project, Math.Min(1, video.Duration / 2));
+            new Compositor(library).Render(c, project, video.In + Math.Min(1, video.Duration / 2));
         }), new SKSizeI(info.Width, info.Height));
     }
 

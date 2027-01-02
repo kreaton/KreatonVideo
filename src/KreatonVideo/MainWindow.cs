@@ -23,6 +23,7 @@ public sealed class MainWindow : Window
     readonly TextBlock _time = new() { VerticalAlignment = VerticalAlignment.Center, Foreground = Look.Text, FontFamily = new FontFamily("Consolas") };
     readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Foreground = Look.Dim, TextTrimming = TextTrimming.CharacterEllipsis };
     readonly ProgressBar _progress = new() { Width = 180, Maximum = 1, IsVisible = false };
+    readonly HeaderBar _header;
     readonly Button _play, _undo, _redo, _split, _remove, _export, _cancelExport;
     readonly List<(MenuItem Item, Func<bool> Possible)> _sometimes = [];
     readonly MenuItem _recent = new() { Header = "Recent p_rojects" };
@@ -60,7 +61,7 @@ public sealed class MainWindow : Window
         _cancelExport = Tool("Cancel", "Stop the export", () => _exporting?.Cancel());
         _cancelExport.IsVisible = false;
         var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Look.Record, VerticalAlignment = VerticalAlignment.Center };
-        var header = new HeaderBar(this, BuildMenu(),
+        _header = new HeaderBar(this, BuildMenu(),
         [
             HeaderBar.Tool(dot, "Record", "Record", "Record the screen or a window", Record),
             HeaderBar.Tool(Icons.Picture(Icons.Import), "Import", "Import", "Add video, sound or pictures at the playhead", Import),
@@ -68,7 +69,7 @@ public sealed class MainWindow : Window
             HeaderBar.Tool(Icons.Picture(Icons.Open), null, "Open", "Open a project (Ctrl+O)", Open),
             HeaderBar.Tool(Icons.Picture(Icons.Save), null, "Save", "Save the project (Ctrl+S)", async () => await Save(false)),
             _export,
-        ], HeaderBar.Tool(Icons.Picture(Icons.Info), null, "About", "About Kreaton Video (F1)", About));
+        ], ShowProject, HeaderBar.Tool(Icons.Picture(Icons.Info), null, "About", "About Kreaton Video (F1)", About));
         static Control Gap() => new Border { Width = 1, Height = 20, Background = Look.Line, Margin = new Thickness(6, 0) };
 
         // Goes on in a second column when there is no room for all of them below each other
@@ -134,7 +135,7 @@ public sealed class MainWindow : Window
 
         // The two parts keep their shares when the window changes size
         var grid = new Grid { RowDefinitions = [new(GridLength.Auto), new(1.55, GridUnitType.Star) { MinHeight = 160 }, new(5, GridUnitType.Pixel), new(1, GridUnitType.Star) { MinHeight = 130 }] };
-        Put(grid, header, 0, 0);
+        Put(grid, _header, 0, 0);
         Put(grid, top, 1, 0);
         Put(grid, Splitter(GridResizeDirection.Rows), 2, 0);
         Put(grid, tracks, 3, 0);
@@ -171,6 +172,9 @@ public sealed class MainWindow : Window
         if (files.Length > 0) Opened += (_, _) => _ = OpenOrImport(files);
     }
 
+    /// <summary>The panel at the right is about the project when nothing is selected.</summary>
+    void ShowProject() => _editor.Selected = null;
+
     Menu BuildMenu()
     {
         static KeyGesture On(Key key, KeyModifiers with = KeyModifiers.None) => new(key, with);
@@ -189,13 +193,13 @@ public sealed class MainWindow : Window
         {
             Top("_File",
                 Item("_New project", New, On(Key.N, ctrl)), Item("_Open project…", Open, On(Key.O, ctrl)), _recent,
-                Item("_Save", () => _ = Save(false), On(Key.S, ctrl)), Item("Save _as…", () => _ = Save(true), On(Key.S, ctrl | shift)), new Separator(),
+                Item("_Save", () => _ = Save(false), On(Key.S, ctrl)), Item("Save _as…", () => _ = Save(true), On(Key.S, ctrl | shift)), Item("Pro_ject settings", ShowProject), new Separator(),
                 Item("_Record the screen…", Record), Item("_Import…", Import), Item("Add to the clip _list…", AddToList),
                 Item("_Export MP4…", Export, possible: () => _exporting == null && _editor.Project.Duration > 0), new Separator(), Item("E_xit", Close)),
             Top("_Edit",
                 Item("_Undo", _editor.Undo, On(Key.Z, ctrl), () => _editor.CanUndo), Item("_Redo", _editor.Redo, On(Key.Y, ctrl), () => _editor.CanRedo), new Separator(),
                 Item("_Copy", Copy, On(Key.C, ctrl), () => _editor.Selected != null), Item("_Paste at the playhead", Paste, On(Key.V, ctrl), () => _copied != null), new Separator(),
-                Item("_Split at the playhead", Split, On(Key.S)), Item("Re_move", () => _editor.RemoveMarked(false), On(Key.Delete), () => _editor.Selected != null),
+                Item("_Split at the playhead", Split, On(Key.S)), Item("Remo_ve", () => _editor.RemoveMarked(false), On(Key.Delete), () => _editor.Selected != null),
                 Item("Remove and close the _gap", () => _editor.RemoveMarked(true), On(Key.Delete, shift), () => _editor.Selected != null), new Separator(),
                 Item("Add _keyframe", () => _editor.AddKeyframe(), On(Key.K), animated),
                 Item("Re_move keyframe", () => _editor.RemoveKeyframe(), On(Key.K, shift), () => _editor.Marked is [var v] && _editor.KeyAtPlayhead(v) != null),
@@ -247,7 +251,8 @@ public sealed class MainWindow : Window
         foreach (var (item, possible) in _sometimes) item.IsEnabled = possible();
         _export.IsEnabled = _exporting == null && _editor.Project.Duration > 0;
         string name = _editor.FilePath == null ? "Untitled" : Path.GetFileNameWithoutExtension(_editor.FilePath);
-        Title = $"{name}{(_editor.Dirty ? " *" : "")} – Kreaton Video";
+        _header.Project = name + (_editor.Dirty ? " *" : "");
+        Title = $"{_header.Project} – Kreaton Video";               // for the taskbar
     }
 
     // ---- Playback ----

@@ -27,7 +27,11 @@ public sealed class HeaderBar : DockPanel
 
     static ImmutableSolidColorBrush B(string c) => new(Color.Parse(c));
 
-    public HeaderBar(Window window, Menu menu, Control[] tools, Button about)
+    readonly TextBlock _project = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    /// <summary>The name of the project, beside the tools. It is a button for the project's settings.</summary>
+    public string? Project { get => _project.Text; set => _project.Text = value; }
+
+    public HeaderBar(Window window, Menu menu, Control[] tools, Action project, Button about)
     {
         Height = BarHeight;
         // Dark behind the text; the brightest end has only the window buttons, which need less contrast
@@ -67,11 +71,10 @@ public sealed class HeaderBar : DockPanel
             Label(maximize, on ? "Restore" : "Maximize");
         };
 
-        Children.Add(new TextBlock
-        {
-            [!TextBlock.TextProperty] = window[!Window.TitleProperty], VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(14, 0), IsHitTestVisible = false,
-        });
+        Add(Separator(), Dock.Left);
+        var name = Tool(null, null, "Project", "Show the project's settings", project);
+        (name.Content, name.HorizontalAlignment) = (_project, HorizontalAlignment.Left);     // the rest of the bar still moves the window
+        Children.Add(name);
     }
 
     void Add(Control c, Dock side) { SetDock(c, side); Children.Add(c); }

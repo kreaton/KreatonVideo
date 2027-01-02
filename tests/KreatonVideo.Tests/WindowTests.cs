@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 using KreatonVideo.Engine;
 using Xunit;
@@ -441,6 +442,22 @@ public sealed class WindowTests : IDisposable
         Choose("Add _keyframe");
         Assert.True(Find("Remove _all keyframes").IsEnabled);
         Assert.Contains("Untitled *", w.Title);
+        Assert.Equal("Untitled *", Get<HeaderBar>(w).Project);
+
+        // The name and the menu both show the settings of the project
+        bool Shown() => Get<PropertiesPanel>(w).GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Picture size");
+        var star = e.Selected;
+        Assert.False(Shown());
+        Click(w, "Project");
+        await Settle();
+        Assert.True(e.Selected == null && Shown());
+        e.Selected = star;
+        await Settle();
+        Choose("Pro_ject settings");
+        await Settle();
+        Assert.True(e.Selected == null && Shown());
+        e.Selected = star;
+        await Settle();
 
         // Opened by the mouse; the arrow keys then walk through it and leave the playhead alone
         var edit = Get<Menu>(w).Items.OfType<MenuItem>().ElementAt(1);
@@ -883,6 +900,54 @@ public sealed class WindowTests : IDisposable
         e.Listed = e.Project.Library[0];
         e.Undo();
         Assert.Null(e.Listed);
+    });
+
+    [Fact]
+    public Task Resting_the_mouse_on_a_clip_shows_what_it_is() => Run(async w =>
+    {
+        var e = w.Editor;
+        string photo = Path.Combine(_dir, "Sunset.jpg");
+        MediaTests.MakePhoto(photo);
+        e.Edit(() =>
+        {
+            Importer.AddFile(e.Project, photo, 0);
+            e.Project.Place(new ShapeClip { Name = "Star", Kind = ShapeKind.Star, Start = 6, Duration = 2 }, TrackKind.Visual);
+        });
+        await Settle();
+        var line = Get<TimelineControl>(w);
+        var info = w.GetVisualDescendants().OfType<TimelineView>().Single().Children.OfType<ClipInfo>().Single();
+        string[] Lines() => info.Child is { } c ? [.. c.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text!)] : [];
+        int row = e.Project.Tracks.Count(t => t.Kind == TrackKind.Visual) - 1;
+        Point At(double time, int r) => In(line, w, 128 + time * 60, 26 + 46 * r + 15);
+
+        w.MouseMove(At(2, row));
+        await Settle(100);
+        Assert.False(info.IsOpen);                                  // passing over it is not enough
+        await Settle(700);
+        Assert.True(info.IsOpen);
+        for (int i = 0; i < 40 && !Lines().Contains("Sunset.jpg"); i++) await Settle();
+        Assert.Contains(Lines(), l => l.Contains("18 KB"));
+        Assert.Contains(Lines(), l => l.Contains("1600 × 1000"));
+        Assert.NotNull(info.Child!.GetLogicalDescendants().OfType<Image>().Single().Source);
+        await Settle();
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "hover.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        w.MouseMove(At(2.5, row));
+        Assert.True(info.IsOpen);
+
+        w.MouseDown(At(2.5, row), MouseButton.Left);                // it is out of the way while working
+        Assert.False(info.IsOpen);
+        w.MouseUp(At(2.5, row), MouseButton.Left);
+        Assert.Equal(photo, ((ImageClip)e.Selected!).Path);
+
+        var star = e.Project.AllClips.OfType<ShapeClip>().Single();
+        int starRow = e.Project.Tracks.Where(t => t.Kind == TrackKind.Visual).Reverse().ToList().FindIndex(t => t.Clips.Contains(star));
+        w.MouseMove(At(7, starRow));
+        await Settle(800);
+        Assert.True(info.IsOpen);
+        Assert.Equal(2, Lines().Length);                            // an object has no file
+        Assert.Equal("Star", Lines()[0]);
+        w.MouseMove(In(line, w, 128 + 60 * 9, 26 + 15));
+        Assert.False(info.IsOpen);
     });
 
     [Fact]

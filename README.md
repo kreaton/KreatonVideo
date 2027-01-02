@@ -33,6 +33,7 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 - **Draws the mouse pointer afterwards**: change its size and colour, smooth its movement, highlight it and show rings where you click, all after recording
 - **Shows keypresses**, if you ask it to record them: choose their place, size and colour afterwards, and remove the ones you don't want
 - **A clip list** at the left with all files of the project. Drop files there to have them ready, and drag them to a track when you need them. Click one to see a thumbnail and its details, such as when and how a photo was taken
+- **What is this clip?** Rest the mouse on a clip on the tracks to see a small picture of it and its file
 - **Objects**: rectangle, ellipse, line, arrow, block arrow, star, callout, text, emoticon, highlight and blur. Lines and arrows can be bent into curves
 - **Animation**: ready-made ones such as pop in, slide in and draw on, or your own keyframes for position, size, rotation, opacity and more
 - **Transitions**: cross fade, fade through black or white, slide, push, wipe, circle and zoom
@@ -47,7 +48,8 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 2. Click an icon on the left to add an object; hold the mouse over it to see what it is. It is placed at the playhead, on a track of its own above the video.
 3. Move and resize it in the picture, and set its colours and animation on the right.
 4. For a transition, click one clip, Ctrl+click the next one on the same track, and pick a transition on the right.
-5. Click **Export MP4**.
+5. Click the project's name in the top bar, or **File > Project settings**, to set the picture size and frame rate.
+6. Click **Export MP4**.
 
 ## Keyboard shortcuts
 
@@ -106,7 +108,7 @@ The app is built with Avalonia on .NET 10. Installs and updates use Velopack.
 | Folder | What's there |
 |---|---|
 | `src/KreatonVideo.Engine` | Project model, keyframes, drawing, decoding and encoding, sound mixing and recording. No user interface |
-| `src/KreatonVideo` | The program: `MainWindow`, `HeaderBar` (the title bar), `ClipList`, `PreviewControl`, `TimelineControl` and `PropertiesPanel` |
+| `src/KreatonVideo` | The program: `MainWindow`, `HeaderBar` (the title bar), `ClipList`, `PreviewControl`, `TimelineControl`, `ClipInfo` and `PropertiesPanel` |
 | `src/KreatonVideo/BuildInfo`, `Updater`, `Program` | Version stamping, background updates and Velopack's start-up hook |
 | `tests/KreatonVideo.Tests` | xUnit tests: `ModelTests`, `MediaTests` for drawing, encoding and sound, and `WindowTests` for the real window with a simulated mouse |
 | `docs/PROJECT-FORMAT.md` | The project format. A test checks that every setting is described there |
