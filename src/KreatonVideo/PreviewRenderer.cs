@@ -12,6 +12,9 @@ sealed class PreviewRenderer : IDisposable
 {
     sealed record Request(Project Project, double Time, int Width, int Height);
 
+    /// <summary>As wide as most previews at most, so that it can be drawn without making it smaller once more for each frame. The export uses the whole picture.</summary>
+    const int LargestImage = 1920;
+
     readonly AutoResetEvent _wake = new(false);
     readonly SemaphoreSlim _shown = new(1);
     readonly WriteableBitmap?[] _bitmaps = new WriteableBitmap?[2];
@@ -37,7 +40,7 @@ sealed class PreviewRenderer : IDisposable
 
     void Run()
     {
-        using var library = new MediaLibrary();
+        using var library = new MediaLibrary(LargestImage);
         var compositor = new Compositor(library);
         SKBitmap? picture = null;
         string? lastError = null;

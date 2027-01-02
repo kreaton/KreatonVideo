@@ -191,7 +191,8 @@ public sealed class VideoReader : IDisposable
 }
 
 /// <summary>Keeps the open files of a project. For use from one thread.</summary>
-public sealed class MediaLibrary : IFrameSource, IDisposable
+/// <param name="largestImage">Pictures with a longer side than this are replaced by a smaller copy, which is much quicker to draw.</param>
+public sealed class MediaLibrary(int largestImage = int.MaxValue) : IFrameSource, IDisposable
 {
     sealed class Slot { public required Task<VideoReader?> Reader; public required string Path; public long Used; }
 
@@ -271,9 +272,22 @@ public sealed class MediaLibrary : IFrameSource, IDisposable
     public SKImage? Image(string path)
     {
         if (_images.TryGetValue(path, out var image)) return image;
-        try { image = SKImage.FromEncodedData(path); }
+        try { image = Smaller(SKImage.FromEncodedData(path)); }
         catch (Exception e) { lock (Errors) Errors[path] = e.Message; }
         return _images[path] = image;
+    }
+
+    SKImage? Smaller(SKImage? image)
+    {
+        if (image == null || Math.Max(image.Width, image.Height) <= largestImage) return image;
+        using (image)
+        {
+            float k = (float)largestImage / Math.Max(image.Width, image.Height);
+            var size = new SKSizeI(Math.Max(1, (int)Math.Round(image.Width * k)), Math.Max(1, (int)Math.Round(image.Height * k)));
+            using var surface = SKSurface.Create(new SKImageInfo(size.Width, size.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+            surface.Canvas.DrawImage(image, new SKRect(0, 0, size.Width, size.Height), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+            return surface.Snapshot();
+        }
     }
 
     public CursorTrack? Cursor(string path)

@@ -28,9 +28,21 @@ public sealed class AudioData : IDisposable
         catch (Exception e)
         {
             System.Diagnostics.Trace.WriteLine($"No sound from {p}: {e.Message}");
+            Problems[p] = e.Message;
             return null;
         }
     }));
+
+    static readonly ConcurrentDictionary<string, string> Problems = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Gets the sound, trying again when it could not be read before. Returns what is wrong when it still can't.</summary>
+    internal static async Task<string?> Require(string path)
+    {
+        var loading = Get(path);
+        if (await loading != null) return null;
+        Cache.TryRemove(KeyValuePair.Create(path, loading));        // the file may be back by now
+        return await Get(path) != null ? null : $"{Path.GetFileName(path)}: {Problems.GetValueOrDefault(path, "The sound could not be read.")}";
+    }
 
     static AudioData Decode(string path)
     {
@@ -87,9 +99,13 @@ public sealed class AudioData : IDisposable
 /// <summary>Adds up the sound of all tracks.</summary>
 public static class Mixer
 {
-    /// <summary>Loads the sound of all clips, so that a mix is complete.</summary>
-    public static Task Prepare(Project project) =>
-        Task.WhenAll(project.AllClips.OfType<AudioClip>().Select(c => AudioData.Get(c.Path)));
+    /// <summary>Loads the sound of all clips that are heard, so that a mix is complete. Throws when one can't be read, as it would be missing from the mix.</summary>
+    public static async Task Prepare(Project project)
+    {
+        var heard = project.Tracks.Where(t => t is { Kind: TrackKind.Audio, Off: false }).SelectMany(t => t.Clips).OfType<AudioClip>();
+        var problems = await Task.WhenAll(heard.Select(c => c.Path).Distinct(StringComparer.OrdinalIgnoreCase).Select(AudioData.Require));
+        if (problems.OfType<string>().ToList() is { Count: > 0 } found) throw new IOException(string.Join("\n", found));
+    }
 
     public static void Mix(Project project, long startFrame, Span<float> stereo)
     {

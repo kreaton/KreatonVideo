@@ -351,6 +351,51 @@ public sealed class MediaTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
+    public async Task Export_without_one_of_its_sounds_is_refused()
+    {
+        var p = new Project { Width = 320, Height = 180 };
+        var star = ShapeClip.Create(ShapeKind.Star, p, 0);
+        star.Duration = 0.3;
+        p.Place(star, TrackKind.Visual);
+        var track = p.Place(new AudioClip { Path = At("gone.wav"), Duration = 0.3, SourceDuration = 0.3 }, TrackKind.Audio);
+        var e = await Assert.ThrowsAsync<IOException>(() => Exporter.Export(p, At("x.mp4")));
+        Assert.Contains("gone.wav", e.Message);
+        Assert.Empty(Directory.GetFiles(_dir));
+        track.Off = true;                                           // nobody would hear it
+        await Exporter.Export(p, At("x.mp4"));
+        track.Off = false;
+        MakeTone(At("gone.wav"), 1, 440, 0.4f);                     // and back again
+        await Exporter.Export(p, At("x.mp4"));
+        Assert.True(MediaInfo.Read(At("x.mp4")).HasAudio);
+    }
+
+    [Fact]
+    public void Preview_draws_large_photos_from_a_smaller_copy()
+    {
+        MakePhoto(At("photo.jpg"));
+        using var full = new MediaLibrary();
+        using var quick = new MediaLibrary(400);
+        Assert.Equal((1600, 1000), (full.Image(At("photo.jpg"))!.Width, full.Image(At("photo.jpg"))!.Height));
+        Assert.Equal((400, 250), (quick.Image(At("photo.jpg"))!.Width, quick.Image(At("photo.jpg"))!.Height));
+        // The same picture in the same place
+        var p = new Project { Width = 320, Height = 180 };
+        Importer.AddFile(p, At("photo.jpg"), 0);
+        SKBitmap Draw(MediaLibrary library)
+        {
+            var b = new SKBitmap(320, 180);
+            using var c = new SKCanvas(b);
+            new Compositor(library).Render(c, p, 1);
+            return b;
+        }
+        using SKBitmap one = Draw(full), two = Draw(quick);
+        foreach (var (x, y) in new[] { (5, 5), (60, 40), (214, 72), (214, 150), (300, 90) })
+        {
+            Assert.Equal(one.GetPixel(x, y).Red, two.GetPixel(x, y).Red, 4.0);
+            Assert.Equal(one.GetPixel(x, y).Blue, two.GetPixel(x, y).Blue, 4.0);
+        }
+    }
+
+    [Fact]
     public async Task Cancelled_export_leaves_nothing_behind()
     {
         var p = new Project { Width = 640, Height = 360 };

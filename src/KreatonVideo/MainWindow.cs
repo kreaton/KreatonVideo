@@ -554,9 +554,10 @@ public sealed class MainWindow : Window
         {
             // Written next to it first, so that a full disk can't spoil the project that is there
             string temporary = path + ".tmp";
+            int revision = _editor.Revision;
             await File.WriteAllTextAsync(temporary, _editor.Project.ToJson());
             File.Move(temporary, path, true);
-            (_editor.FilePath, _editor.Dirty) = (path, false);
+            _editor.Saved(path, revision);
             Recents.Add(path);
             UpdateState();
             Say("Saved");
@@ -650,6 +651,6 @@ public sealed class MainWindow : Window
                     Children = { Answer("Save", true), Answer("Don't save", false), Answer("Cancel", null) } },
             },
         };
-        return await ask.ShowDialog<bool?>(this) switch { true => await Save(false), false => true, _ => false };
+        return await ask.ShowDialog<bool?>(this) switch { true => await Save(false) && !_editor.Dirty, false => true, _ => false };
     }
 }

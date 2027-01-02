@@ -16,6 +16,8 @@ public sealed class Editor
     public Project Snapshot { get; private set; } = new();
     public string? FilePath { get; set; }
     public bool Dirty { get; set; }
+    /// <summary>Goes up with every change.</summary>
+    public int Revision { get; private set; }
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
 
@@ -138,6 +140,7 @@ public sealed class Editor
             _before = null;
         }
         Dirty = true;
+        Revision++;
         Project.CompleteLibrary();
         Snapshot = Project.Clone();
         if (_listed != null && !Project.Library.Contains(_listed)) Listed = null;
@@ -171,8 +174,12 @@ public sealed class Editor
         to.Push(Project.ToJson());
         _before = _mergeKey = null;
         Dirty = true;
+        Revision++;
         Replace(Project.FromJson(from.Pop()));
     }
+
+    /// <summary>The project was written to a file as it was at a revision. What was changed while it was being written is still to be saved.</summary>
+    public void Saved(string path, int revision) => (FilePath, Dirty) = (path, Revision != revision);
 
     public void Load(Project project, string? path)
     {

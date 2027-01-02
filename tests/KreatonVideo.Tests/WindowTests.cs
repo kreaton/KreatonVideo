@@ -951,6 +951,22 @@ public sealed class WindowTests : IDisposable
     });
 
     [Fact]
+    public void Changes_made_while_saving_are_still_to_be_saved()
+    {
+        var e = new Editor();
+        e.Edit(() => e.Project.Fps = 25);
+        int revision = e.Revision;
+        e.Saved("a.kvproj", revision);
+        Assert.False(e.Dirty);
+        e.Edit(() => e.Project.Fps = 50);
+        e.Saved("a.kvproj", revision);
+        Assert.True(e.Dirty);
+        e.Saved("a.kvproj", e.Revision);
+        e.Undo();
+        Assert.True(e.Dirty);
+    }
+
+    [Fact]
     public Task Recent_projects_are_listed_and_opened() => Run(async w =>
     {
         Recents.Clear();
