@@ -571,6 +571,7 @@ public sealed class WindowTests : IDisposable
         e.Edit(() => e.Project.Place(a, TrackKind.Audio));
         e.Selected = a;
         e.Playhead = 2; Press(w, PhysicalKey.K);
+        Click(w, "Volume");
         e.Playhead = 4; Click(w, "◆ Add keyframe");
         Assert.Equal([2, 4], a.KeyTimes);
         await Settle();
@@ -595,6 +596,109 @@ public sealed class WindowTests : IDisposable
         Assert.Equal(1.5, ((AudioClip)e.Project.AllClips.Single()).VolumeKeys[1].Value);
         Press(w, PhysicalKey.K, RawInputModifiers.Control | RawInputModifiers.Shift);
         Assert.Empty(e.Project.AllClips.Single().KeyTimes);
+    });
+
+    [Fact]
+    public Task Settings_fold_out_with_transitions_first() => Run(async w =>
+    {
+        var e = w.Editor;
+        var a = new AudioClip { Path = "none.wav", SourceDuration = 20, Duration = 10, TransitionIn = new() { Kind = TransitionKind.Dissolve, Duration = 1.3 } };
+        e.Edit(() => e.Project.Place(a, TrackKind.Audio));
+        Click(w, "Star");
+        var star = (ShapeClip)e.Selected!;
+        var panel = Get<PropertiesPanel>(w);
+        string[] groups = ["Transitions", "Appearance", "Animation", "Position and size"];
+        double Top(string name) => panel.GetVisualDescendants().OfType<Button>().First(b => Avalonia.Automation.AutomationProperties.GetName(b) == name).TranslatePoint(default, panel)!.Value.Y;
+        int Fields() => panel.GetVisualDescendants().Count(v => v is NumericUpDown or ComboBox);
+        bool Has(string text) => panel.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text);
+        await Settle();
+        Assert.Equal(0, Fields());
+        Assert.Equal(groups, groups.OrderBy(Top));
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "folded.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+
+        string before = e.Project.ToJson();
+        foreach (string g in groups) { Click(w, g); await Settle(); }
+        Assert.Equal(5 + 3, Fields());
+        e.Selected = a;
+        await Settle();
+        Assert.True(Has("1,3 s") || Has("1.3 s"));          // transitions are still out
+        Assert.False(Has("This clip") || Has("Whole track") || Has("Fade in"));
+        Click(w, "Volume"); Click(w, "Fades");
+        await Settle();
+        Assert.True(Has("This clip") && Has("Whole track") && Has("Fade in"));
+        Click(w, "Transitions");
+        await Settle();
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "sound.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        Click(w, "Transitions");
+        e.Selected = star;
+        await Settle();
+        Assert.Equal(5 + 3, Fields());
+        Assert.Equal(before, e.Project.ToJson());           // folding changes nothing in the project
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "unfolded.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        foreach (string g in groups) Click(w, g);
+        Assert.Equal(0, Fields());
+
+        // Every kind of object has the groups it needs, and text can be typed right away
+        string[] Groups() => [.. panel.GetVisualDescendants().OfType<Button>().Select(Avalonia.Automation.AutomationProperties.GetName).OfType<string>().Where(n => n is "Text" or "Emoticon" or "Appearance" or "Curve" || groups.Contains(n))];
+        foreach (var kind in Enum.GetValues<ShapeKind>())
+        {
+            ShapeClip c = null!;
+            e.Edit(() => e.Project.Place(c = ShapeClip.Create(kind, e.Project, 0), TrackKind.Visual));
+            e.Selected = c;
+            await Settle();
+            string[] own = kind switch
+            {
+                ShapeKind.Text => ["Text"], ShapeKind.Callout => ["Text", "Appearance"], ShapeKind.Emoji => ["Emoticon"],
+                ShapeKind.Line or ShapeKind.Arrow => ["Appearance", "Curve"], _ => ["Appearance"],
+            };
+            Assert.Equal(["Transitions", .. own, "Animation", "Position and size"], Groups());
+            Assert.Equal(kind is ShapeKind.Text or ShapeKind.Callout or ShapeKind.Emoji, panel.GetVisualDescendants().OfType<TextBox>().Any(t => t.Text == c.Text && c.Text != ""));
+            if (kind != ShapeKind.Callout) continue;
+            Click(w, "Appearance");
+            await Settle();
+            w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "callout.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+            Click(w, "Appearance");
+        }
+    });
+
+    [Fact]
+    public Task Clips_are_copied_and_pasted_with_numbers() => Run(async w =>
+    {
+        var e = w.Editor;
+        const RawInputModifiers ctrl = RawInputModifiers.Control;
+        Press(w, PhysicalKey.V, ctrl);                              // nothing copied yet
+        Assert.Empty(e.Project.AllClips);
+        Click(w, "Star");
+        ((ShapeClip)e.Selected!).Fill = "#123456";
+        Press(w, PhysicalKey.C, ctrl);
+        ((ShapeClip)e.Selected!).Fill = "#FFFFFF";                  // too late for the copy
+        e.Playhead = 5;
+        Press(w, PhysicalKey.V, ctrl);
+        var first = Assert.IsType<ShapeClip>(e.Selected);
+        Assert.Equal(("Star-1", 5.0, "#123456"), (first.Name, first.Start, first.Fill));
+        Assert.Single(e.Project.Tracks);
+        Press(w, PhysicalKey.C, ctrl);
+        Press(w, PhysicalKey.V, ctrl);                              // no room there any more
+        Assert.Equal(("Star-2", 5.0, 2), (e.Selected!.Name, e.Selected.Start, e.Project.Tracks.Count));
+        Press(w, PhysicalKey.Z, ctrl);
+        Assert.Equal(["Star", "Star-1"], e.Project.AllClips.Select(c => c.Name));
+
+        // Typed text goes by what it says, and keeps its text in the video
+        e.Playhead = 0;
+        Click(w, "Text");
+        Press(w, PhysicalKey.C, ctrl);
+        e.Playhead = 10;
+        Press(w, PhysicalKey.V, ctrl);
+        Assert.Equal(("Text-1", "Text"), (e.Selected!.Name, ((ShapeClip)e.Selected).Text));
+        for (int i = 0; i < 4; i++) await Settle();
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "pasted.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+
+        // In a field, the keys belong to the text
+        var box = Get<PropertiesPanel>(w).GetVisualDescendants().OfType<TextBox>().First(t => t.Text == "Text");
+        box.Focus();
+        int clips = e.Project.AllClips.Count();
+        Press(w, PhysicalKey.V, ctrl);
+        Assert.Equal(clips, e.Project.AllClips.Count());
     });
 
     [Fact]
@@ -797,6 +901,7 @@ public sealed class WindowTests : IDisposable
         await AudioData.Get(sound);
         e.Playhead = 3;
         Click(w, "Callout");
+        Click(w, "Animation");                              // stays folded out for the next clip
         Click(w, "Pop in");
         e.Edit(() => { var c = (ShapeClip)e.Selected!; c.X.Value = 600; c.Y.Value = 300; });
         e.Playhead = 4.5;

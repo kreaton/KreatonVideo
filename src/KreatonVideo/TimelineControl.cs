@@ -196,7 +196,7 @@ public sealed class TimelineControl : Control
                 var pen = new Pen(new SolidColorBrush(Colors.White, 0.8), 1.5);
                 if (left) ctx.DrawLine(pen, area.BottomLeft, area.TopRight); else ctx.DrawLine(pen, area.TopLeft, area.BottomRight);
             }
-            string name = clip is ShapeClip { Text.Length: > 0 } s ? s.Text.ReplaceLineEndings(" ") : clip.Name;
+            string name = clip is ShapeClip { Text.Length: > 0 } s ? s.Text.ReplaceLineEndings(" ") + CopiedClips.NumberOf(s.Name) : clip.Name;
             // Stays readable while a long clip is scrolled
             ctx.DrawText(Label(name, 12, Look.Text), new Point(Math.Max(x, Header) + 7, rect.Y + 3));
             if (clip is AudioClip sound && (selected || sound.Level.IsAnimated)) DrawLevel(ctx, sound, x, y);
@@ -294,7 +294,7 @@ public sealed class TimelineControl : Control
             if (buttons.IsRightButtonPressed) TrackMenu(rows[row]);
             else if (!buttons.IsLeftButtonPressed) return;
             else if (p.X >= SwitchX) Switch(rows[row]);
-            else if (e.ClickCount == 2) RenameAsked?.Invoke(rows[row]);
+            else if (e.ClickCount == 2) AskName(rows[row]);
             else
             {
                 (_mode, _track, _moved) = (Mode.Track, rows[row], false);
@@ -343,9 +343,19 @@ public sealed class TimelineControl : Control
         _moved = true;
         _editor.Project.MoveTrack(_track!, rows[to]);
         _editor.Touch();
-        // Goes along when it is dragged past the tracks in view
-        if (RowY(to) < Ruler) ScrollY -= Ruler - RowY(to);
-        else if (RowY(to) + RowHeight > Bounds.Height) ScrollY += RowY(to) + RowHeight - Bounds.Height;
+        ShowRow(to);        // goes along when it is dragged past the tracks in view
+    }
+
+    void ShowRow(int row)
+    {
+        if (RowY(row) < Ruler) ScrollY -= Ruler - RowY(row);
+        else if (RowY(row) + RowHeight > Bounds.Height) ScrollY += RowY(row) + RowHeight - Bounds.Height;
+    }
+
+    void AskName(Track track)
+    {
+        ShowRow(Rows.IndexOf(track));
+        RenameAsked?.Invoke(track);
     }
 
     void Seek(double x) => _editor.Playhead = Math.Round(Math.Max(0, ToTime(x)) * _editor.Project.Fps) / _editor.Project.Fps;
@@ -484,7 +494,7 @@ public sealed class TimelineControl : Control
         {
             ItemsSource = new[]
             {
-                Item("Rename…", () => RenameAsked?.Invoke(track)),
+                Item("Rename…", () => AskName(track)),
                 Item(SwitchName(track), () => Switch(track)),
                 Item("Move up", () => Shift(up)),
                 Item("Move down", () => Shift(-up)),

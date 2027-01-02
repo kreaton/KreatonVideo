@@ -169,4 +169,38 @@ public class ModelTests
             .Concat(new[] { typeof(ShapeKind), typeof(TransitionKind), typeof(TrackKind), typeof(Easing), typeof(KeyPosition) }.SelectMany(Enum.GetNames)).Distinct();
         Assert.All(names, n => Assert.Contains($"`{n}`", text));
     }
+
+    [Fact]
+    public void Pasted_clips_keep_their_distance_and_tracks()
+    {
+        var p = new Project();
+        Track low = p.AddTrack(TrackKind.Visual), sound = p.AddTrack(TrackKind.Audio), high = p.AddTrack(TrackKind.Visual);
+        var video = new VideoClip { Name = "clip-5", Start = 2, Duration = 3, SourceDuration = 9 };
+        var music = new AudioClip { Name = "music", Start = 3, Duration = 4, SourceDuration = 9 };
+        music.Level.SetKey(1, 0.5);
+        var next = new VideoClip { Name = "clip-5", Start = 5, Duration = 1, SourceDuration = 9 };
+        low.Add(video); low.Add(next); sound.Add(music);
+        var copied = new CopiedClips(p, [next, music, video]);
+        Assert.Equal(3, copied.Count);
+
+        var a = copied.Paste(p, 10);
+        Assert.Equal([(10.0, "clip-5-1"), (13.0, "clip-5-2"), (11.0, "music-1")], a.Select(c => (c.Start, c.Name)));
+        Assert.Equal([low, low, sound], a.Select(p.TrackOf));
+        Assert.Equal(6, p.AllClips.Select(c => c.Id).Distinct().Count());
+        Assert.Equal(0.5, ((AudioClip)a[2]).VolumeKeys.Single().Value);
+
+        // On top of what is there: the next track above, and a new one for the sound
+        var b = copied.Paste(p, 10);
+        Assert.Equal([high, high, p.Tracks[3]], b.Select(p.TrackOf));
+        Assert.Equal(["clip-5-3", "clip-5-4", "music-2"], b.Select(c => c.Name));
+        Assert.Equal(TrackKind.Audio, p.Tracks[3].Kind);
+
+        // A copy of a copy goes on with the same numbers, and the first free one is taken
+        p.TrackOf(a[2])!.Clips.Remove(a[2]);
+        Assert.Equal("music-1", new CopiedClips(p, [b[2]]).Paste(p, 30).Single().Name);
+
+        var other = new Project();
+        Assert.Equal([0.0, 3, 1], copied.Paste(other, 0).Select(c => c.Start));
+        Assert.Equal([TrackKind.Visual, TrackKind.Audio], other.Tracks.Select(t => t.Kind));
+    }
 }

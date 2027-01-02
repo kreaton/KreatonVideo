@@ -13,6 +13,8 @@ public sealed class PropertiesPanel : UserControl
     readonly Editor _editor;
     readonly StackPanel _stack = new() { Spacing = 6, Margin = new Thickness(12) };
     readonly List<Action> _refresh = [];
+    /// <summary>The groups that are folded out. They stay so when another clip is selected.</summary>
+    readonly HashSet<string> _open = ["Text", "Emoticon"];      // what is typed is wanted right away
     bool _refreshing;
 
     public PropertiesPanel(Editor editor)
@@ -55,6 +57,20 @@ public sealed class PropertiesPanel : UserControl
     {
         Text = text, FontWeight = FontWeight.SemiBold, Foreground = Look.Text, Margin = new Thickness(0, _stack.Children.Count == 0 ? 0 : 12, 0, 2),
     });
+
+    /// <summary>The name of a group that folds in and out. Tells whether it is out, and its settings are to be added.</summary>
+    bool Fold(string name)
+    {
+        bool open = _open.Contains(name);
+        var header = HeaderBar.Tool(new TextBlock { Text = open ? "▾" : "▸", Width = 12, Foreground = Look.Dim }, name, name, open ? "Hide these settings" : "Show these settings", () =>
+        {
+            if (!_open.Remove(name)) _open.Add(name);
+            Build();
+        });
+        (header.HorizontalAlignment, header.Padding, header.Margin, header.FontWeight) = (HorizontalAlignment.Left, new Thickness(4, 4, 10, 4), new Thickness(-4, 4, 0, 0), FontWeight.SemiBold);
+        _stack.Children.Add(header);
+        return open;
+    }
 
     void Row(string label, Control control)
     {
@@ -180,7 +196,7 @@ public sealed class PropertiesPanel : UserControl
 
     void BuildTransitions(Clip clip, (TransitionKind, string)[] names, string about)
     {
-        Title("Transitions");
+        if (!Fold("Transitions")) return;
         _stack.Children.Add(new TextBlock { Text = about, TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 });
         foreach (var (label, t) in new[] { ("At start", clip.TransitionIn), ("At end", clip.TransitionOut) })
         {
@@ -221,84 +237,97 @@ public sealed class PropertiesPanel : UserControl
     {
         double Now() => _editor.ClipTime(c);
         BuildTiming(c);
+        BuildTransitions(c, TransitionNames, "At the start, the clip right before it on the track is led over into this one.");
 
-        if (c is ShapeClip s)
+        if (c is ShapeClip s) BuildShape(s);
+        if (c is VideoClip { CursorPath: not null } video) BuildCursor(video.Cursor);
+        if (c is VideoClip { KeysPath: { } keysPath } withKeys) BuildKeys(withKeys, keysPath);
+
+        if (Fold("Animation"))
         {
-            if (s.Kind is ShapeKind.Text or ShapeKind.Callout)
+            var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
+            _refresh.Add(() => hint.Text = c.KeyTimes.Any()
+                ? "Move the playhead and change the clip: a keyframe is set there."
+                : "Pick a ready-made animation, or add a keyframe, move the playhead and change the clip.");
+            _stack.Children.Add(hint);
+            KeyButtons(c, "Fix how the clip looks at the playhead (K)");
+
+            var names = new Dictionary<AnimationPreset, string>
             {
-                var text = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60 };
-                _refresh.Add(() => { if (text.Text != s.Text) text.Text = s.Text; });
-                text.TextChanged += (_, _) => { if (!_refreshing && text.Text != s.Text) _editor.Edit(() => s.Text = text.Text ?? "", "text"); };
-                _stack.Children.Add(text);
-                Number("Text size", () => s.FontSize, v => s.FontSize = v, 8, 600, 2);
-                Colour("Text colour", () => s.TextColor, v => s.TextColor = v);
-            }
-            if (s.Kind == ShapeKind.Emoji)
-            {
-                var emoji = new TextBox { FontSize = 20 };
-                _refresh.Add(() => { if (emoji.Text != s.Text) emoji.Text = s.Text; });
-                emoji.TextChanged += (_, _) => { if (!_refreshing && emoji.Text != s.Text) _editor.Edit(() => s.Text = emoji.Text ?? "", "text"); };
-                Row("Emoticon", emoji);
-            }
+                [AnimationPreset.FadeIn] = "Fade in", [AnimationPreset.FadeOut] = "Fade out", [AnimationPreset.PopIn] = "Pop in",
+                [AnimationPreset.SlideInLeft] = "Slide in", [AnimationPreset.SlideInBottom] = "Rise", [AnimationPreset.DropIn] = "Drop in",
+                [AnimationPreset.Pulse] = "Pulse", [AnimationPreset.Spin] = "Spin",
+            };
+            if (c is ShapeClip { Kind: not ShapeKind.Blur }) names[AnimationPreset.DrawOn] = "Draw on";
+            _stack.Children.Add(Buttons([.. names.Select(n => Push(n.Value, "Add this animation", () => _editor.Edit(() => Presets.Apply(c, n.Key, _editor.Project, Now()))))]));
+
+            EasingRow(c);
+        }
+
+        if (Fold("Position and size"))
+        {
+            Number("X", () => c.X.At(Now()), v => c.X.Set(Now(), v), -20000, 20000, 10);
+            Number("Y", () => c.Y.At(Now()), v => c.Y.Set(Now(), v), -20000, 20000, 10);
+            Number("Width", () => c.Width.At(Now()), v => c.Width.Set(Now(), v), 0, 20000, 10);
+            Number("Height", () => c.Height.At(Now()), v => c.Height.Set(Now(), v), 0, 20000, 10);
+            Number("Rotation", () => c.Rotation.At(Now()), v => c.Rotation.Set(Now(), v), -3600, 3600, 5);
+            Slide("Opacity", () => c.Opacity.At(Now()), v => c.Opacity.Set(Now(), v), 0, 1);
+            if (c is ShapeClip { Kind: not ShapeKind.Blur }) Slide("Drawn", () => c.Draw.At(Now()), v => c.Draw.Set(Now(), v), 0, 1);
+        }
+    }
+
+    void BuildShape(ShapeClip s)
+    {
+        double Now() => _editor.ClipTime(s);
+        void Shadow() => Check("Shadow", () => s.Shadow, v => s.Shadow = v);
+
+        if ((s.Kind is ShapeKind.Text or ShapeKind.Callout) && Fold("Text"))
+        {
+            var text = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60 };
+            _refresh.Add(() => { if (text.Text != s.Text) text.Text = s.Text; });
+            text.TextChanged += (_, _) => { if (!_refreshing && text.Text != s.Text) _editor.Edit(() => s.Text = text.Text ?? "", "text"); };
+            _stack.Children.Add(text);
+            Number("Text size", () => s.FontSize, v => s.FontSize = v, 8, 600, 2);
+            Colour("Text colour", () => s.TextColor, v => s.TextColor = v);
+            if (s.Kind == ShapeKind.Text) Shadow();
+        }
+        if (s.Kind == ShapeKind.Emoji && Fold("Emoticon"))
+        {
+            var emoji = new TextBox { FontSize = 20 };
+            _refresh.Add(() => { if (emoji.Text != s.Text) emoji.Text = s.Text; });
+            emoji.TextChanged += (_, _) => { if (!_refreshing && emoji.Text != s.Text) _editor.Edit(() => s.Text = emoji.Text ?? "", "text"); };
+            Row("Emoticon", emoji);
+            Shadow();
+        }
+        if (s.Kind is not (ShapeKind.Text or ShapeKind.Emoji) && Fold("Appearance"))
+        {
             if (s.Kind == ShapeKind.Blur) Slide("Strength", () => s.BlurAmount, v => s.BlurAmount = v, 2, 60, v => $"{v:0}");
-            else if (s.Kind is not (ShapeKind.Text or ShapeKind.Emoji))
+            else
             {
+                if (s.Kind is not (ShapeKind.Arrow or ShapeKind.Line)) Colour("Fill", () => s.Fill, v => s.Fill = v);
                 if (s.Kind != ShapeKind.Highlight)
                 {
                     Colour("Line", () => s.Stroke, v => s.Stroke = v);
                     Slide("Thickness", () => s.Thickness, v => s.Thickness = Math.Round(v), 0, 40, v => $"{v:0}");
                 }
-                if (s.Kind is not (ShapeKind.Arrow or ShapeKind.Line)) Colour("Fill", () => s.Fill, v => s.Fill = v);
-            }
-            if (s.CanCurve)
-            {
-                Check("Bezier curve", () => s.IsCurved, on =>
-                {
-                    if (on) s.SetCurve(Now(), 0.25, -0.25, 0.75, -0.25);
-                    else s.Straighten();
-                });
-                _stack.Children.Add(new TextBlock
-                {
-                    Text = "Drag the round handle in the middle to bend the line, and the yellow ones to shape the curve. Double-click the middle to make it straight.",
-                    TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12,
-                });
             }
             if (s.Kind is ShapeKind.Rectangle or ShapeKind.Callout or ShapeKind.Highlight or ShapeKind.Blur)
                 Slide("Round corners", () => s.CornerRadius, v => s.CornerRadius = Math.Round(v), 0, 80, v => $"{v:0}");
-            if (s.Kind is not (ShapeKind.Blur or ShapeKind.Highlight)) Check("Shadow", () => s.Shadow, v => s.Shadow = v);
+            if (s.Kind is not (ShapeKind.Blur or ShapeKind.Highlight)) Shadow();
         }
-        if (c is VideoClip { CursorPath: not null } video) BuildCursor(video.Cursor);
-        if (c is VideoClip { KeysPath: { } keysPath } withKeys) BuildKeys(withKeys, keysPath);
-
-        Title("Animation");
-        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
-        _refresh.Add(() => hint.Text = c.KeyTimes.Any()
-            ? "Move the playhead and change the clip: a keyframe is set there."
-            : "Pick a ready-made animation, or add a keyframe, move the playhead and change the clip.");
-        _stack.Children.Add(hint);
-        KeyButtons(c, "Fix how the clip looks at the playhead (K)");
-
-        var names = new Dictionary<AnimationPreset, string>
+        if (s.CanCurve && Fold("Curve"))
         {
-            [AnimationPreset.FadeIn] = "Fade in", [AnimationPreset.FadeOut] = "Fade out", [AnimationPreset.PopIn] = "Pop in",
-            [AnimationPreset.SlideInLeft] = "Slide in", [AnimationPreset.SlideInBottom] = "Rise", [AnimationPreset.DropIn] = "Drop in",
-            [AnimationPreset.Pulse] = "Pulse", [AnimationPreset.Spin] = "Spin",
-        };
-        if (c is ShapeClip { Kind: not ShapeKind.Blur }) names[AnimationPreset.DrawOn] = "Draw on";
-        _stack.Children.Add(Buttons([.. names.Select(n => Push(n.Value, "Add this animation", () => _editor.Edit(() => Presets.Apply(c, n.Key, _editor.Project, Now()))))]));
-
-        EasingRow(c);
-
-        Title("Position and size");
-        Number("X", () => c.X.At(Now()), v => c.X.Set(Now(), v), -20000, 20000, 10);
-        Number("Y", () => c.Y.At(Now()), v => c.Y.Set(Now(), v), -20000, 20000, 10);
-        Number("Width", () => c.Width.At(Now()), v => c.Width.Set(Now(), v), 0, 20000, 10);
-        Number("Height", () => c.Height.At(Now()), v => c.Height.Set(Now(), v), 0, 20000, 10);
-        Number("Rotation", () => c.Rotation.At(Now()), v => c.Rotation.Set(Now(), v), -3600, 3600, 5);
-        Slide("Opacity", () => c.Opacity.At(Now()), v => c.Opacity.Set(Now(), v), 0, 1);
-        if (c is ShapeClip { Kind: not ShapeKind.Blur }) Slide("Drawn", () => c.Draw.At(Now()), v => c.Draw.Set(Now(), v), 0, 1);
-
-        BuildTransitions(c, TransitionNames, "At the start, the clip right before it on the track is led over into this one.");
+            Check("Bezier curve", () => s.IsCurved, on =>
+            {
+                if (on) s.SetCurve(Now(), 0.25, -0.25, 0.75, -0.25);
+                else s.Straighten();
+            });
+            _stack.Children.Add(new TextBlock
+            {
+                Text = "Drag the round handle in the middle to bend the line, and the yellow ones to shape the curve. Double-click the middle to make it straight.",
+                TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12,
+            });
+        }
     }
 
     void BuildCursor(CursorSettings m)
@@ -407,22 +436,35 @@ public sealed class PropertiesPanel : UserControl
     void BuildAudio(AudioClip a)
     {
         BuildTiming(a);
-        double Now() => _editor.ClipTime(a);
-        Slide("Volume", () => a.Level.At(Now()), v => a.Level.Set(Now(), Math.Round(v, 2)), 0, 2);
-        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
-        _refresh.Add(() => hint.Text = a.Level.IsAnimated
-            ? "Move the playhead and change the volume: a keyframe is set there. You can also drag the points on the clip, sideways in time and up or down in volume."
-            : "To change the volume along the way, add a keyframe, move the playhead and change the volume.");
-        _stack.Children.Add(hint);
-        KeyButtons(a, "Fix the volume at the playhead (K)");
-        EasingRow(a);
-        Title("Fades");
-        Slide("Fade in", () => a.FadeIn, v => a.FadeIn = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
-        Slide("Fade out", () => a.FadeOut, v => a.FadeOut = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
         BuildTransitions(a, SoundTransitionNames,
             "At the start, the sound right before it on the track fades over into this one.");
-        Title("Track");
-        Slide("Track volume", () => _editor.Project.TrackOf(a)?.Volume ?? 1, v => { if (_editor.Project.TrackOf(a) is { } t) t.Volume = Math.Round(v, 2); }, 0, 2);
+        double Now() => _editor.ClipTime(a);
+        void Hint(Func<string> text)
+        {
+            var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
+            _refresh.Add(() => hint.Text = text());
+            _stack.Children.Add(hint);
+        }
+
+        if (Fold("Volume"))
+        {
+            Slide("This clip", () => a.Level.At(Now()), v => a.Level.Set(Now(), Math.Round(v, 2)), 0, 2);
+            Hint(() => a.Level.IsAnimated
+                ? "Move the playhead and change the volume: a keyframe is set there. You can also drag the points on the clip, sideways in time and up or down in volume."
+                : "To change the volume along the way, add a keyframe, move the playhead and change the volume.");
+            KeyButtons(a, "Fix the volume at the playhead (K)");
+            EasingRow(a);
+
+            // Said in words, as it reaches further than the clip that is selected
+            Slide("Whole track", () => _editor.Project.TrackOf(a)?.Volume ?? 1, v => { if (_editor.Project.TrackOf(a) is { } t) t.Volume = Math.Round(v, 2); }, 0, 2);
+            Hint(() => _editor.Project.TrackOf(a) is not { } t ? "" : t.Off ? $"{t.Name} is muted. Click its loudspeaker to hear it."
+                : $"Turns all sounds on {t.Name} up or down together, on top of the volume of each clip.");
+        }
+        if (Fold("Fades"))
+        {
+            Slide("Fade in", () => a.FadeIn, v => a.FadeIn = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
+            Slide("Fade out", () => a.FadeOut, v => a.FadeOut = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
+        }
     }
 
     void BuildProject()
@@ -446,7 +488,7 @@ public sealed class PropertiesPanel : UserControl
         {
             Foreground = Look.Dim, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap,
             Text = "Space  play or pause\nS  split at the playhead\nK  add keyframe\nShift+K  remove keyframe\nCtrl+Shift+K  remove all keyframes\nDelete  delete clip\nShift+Delete  delete and close the gap\n← →  one frame, with Shift one second\n"
-                + "Page Up, Page Down  previous, next clip\nHome, End  start and end\nCtrl+click  select several clips\nCtrl+Z, Ctrl+Y  undo, redo\nCtrl+N, Ctrl+O, Ctrl+S  new, open, save\nCtrl+wheel  zoom the timeline\n\nClick a track's name to hide or mute it. Right-click it to move or delete the track.",
+                + "Page Up, Page Down  previous, next clip\nHome, End  start and end\nCtrl+click  select several clips\nCtrl+C, Ctrl+V  copy, paste at the playhead\nCtrl+Z, Ctrl+Y  undo, redo\nCtrl+N, Ctrl+O, Ctrl+S  new, open, save\nCtrl+wheel  zoom the timeline\n\nDrag a track's name to move the track, double-click it to rename it, and right-click it to delete the track.",
         });
     }
 }

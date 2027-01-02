@@ -185,6 +185,7 @@ public sealed class MainWindow : Window
                 Item("_Export MP4…", Export, possible: () => _exporting == null && _editor.Project.Duration > 0), new Separator(), Item("E_xit", Close)),
             Top("_Edit",
                 Item("_Undo", _editor.Undo, On(Key.Z, ctrl), () => _editor.CanUndo), Item("_Redo", _editor.Redo, On(Key.Y, ctrl), () => _editor.CanRedo), new Separator(),
+                Item("_Copy", Copy, On(Key.C, ctrl), () => _editor.Selected != null), Item("_Paste at the playhead", Paste, On(Key.V, ctrl), () => _copied != null), new Separator(),
                 Item("_Split at the playhead", Split, On(Key.S)), Item("_Delete", () => Delete(false), On(Key.Delete), () => _editor.Selected != null),
                 Item("Delete and _close the gap", () => Delete(true), On(Key.Delete, shift), () => _editor.Selected != null), new Separator(),
                 Item("Add _keyframe", () => _editor.AddKeyframe(), On(Key.K), animated),
@@ -333,6 +334,25 @@ public sealed class MainWindow : Window
         _editor.Edit(() => { foreach (var c in clips) _editor.Project.Split(c, t); });
     }
 
+    CopiedClips? _copied;
+
+    void Copy()
+    {
+        if (_editor.Marked is not { Count: > 0 } clips) return;
+        _copied = new CopiedClips(_editor.Project, clips);
+        Say(clips.Count == 1 ? $"Copied {clips[0].Name}" : $"Copied {clips.Count} clips");
+        UpdateState();
+    }
+
+    void Paste()
+    {
+        if (_copied == null) return;
+        IReadOnlyList<Clip> clips = [];
+        _editor.Edit(() => clips = _copied.Paste(_editor.Project, _editor.Playhead));
+        _editor.Mark(clips);
+        Say(clips.Count == 1 ? $"Added {clips[0].Name}" : $"Added {clips.Count} copies");
+    }
+
     void Delete(bool closeGap)
     {
         var clips = _editor.Marked;
@@ -380,6 +400,8 @@ public sealed class MainWindow : Window
             case Key.PageUp: GoToClip(false); break;
             case Key.PageDown: GoToClip(true); break;
             case Key.Delete: Delete(shift); break;
+            case Key.C when ctrl: Copy(); break;
+            case Key.V when ctrl: Paste(); break;
             case Key.Z when ctrl: _editor.Undo(); break;
             case Key.Y when ctrl: _editor.Redo(); break;
             case Key.Left: Pause(); _editor.Playhead -= shift ? 1 : frame; break;

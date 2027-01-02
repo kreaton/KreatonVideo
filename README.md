@@ -63,6 +63,7 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 | Drag a track's name | Move it up or down |
 | Ctrl+wheel | Zoom the tracks |
 | Shift+wheel | Pan the tracks |
+| Ctrl+C, Ctrl+V | Copy the selected clips, paste them at the playhead |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+N, Ctrl+O, Ctrl+S | New, open, save |
 
