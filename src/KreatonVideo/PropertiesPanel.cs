@@ -41,7 +41,8 @@ public sealed class PropertiesPanel : UserControl
         _refreshing = true;
         _stack.Children.Clear();
         _refresh.Clear();
-        if (_editor.Marked.Count > 1) BuildSeveral();
+        if (_editor.Listed is { } file) BuildFile(file);
+        else if (_editor.Marked.Count > 1) BuildSeveral();
         else switch (_editor.Selected)
         {
             case null: BuildProject(); break;
@@ -332,7 +333,7 @@ public sealed class PropertiesPanel : UserControl
 
     void BuildCursor(CursorSettings m)
     {
-        Title("Mouse pointer");
+        if (!Fold("Mouse pointer")) return;
         Check("Show pointer", () => m.Visible, v => m.Visible = v);
         Slide("Size", () => m.Scale, v => m.Scale = Math.Round(v, 1), 0.5, 5, v => $"{v:0.0}×");
         Check("Rings on clicks", () => m.ClickRings, v => m.ClickRings = v);
@@ -344,8 +345,8 @@ public sealed class PropertiesPanel : UserControl
 
     void BuildKeys(VideoClip c, string path)
     {
+        if (!Fold("Keypresses")) return;
         var k = c.Keys;
-        Title("Keypresses");
         Check("Show keypresses", () => k.Visible, v => k.Visible = v);
         Choice("Place", [(KeyPosition.Bottom, "Bottom"), (KeyPosition.BottomLeft, "Bottom left"), (KeyPosition.BottomRight, "Bottom right"),
             (KeyPosition.Top, "Top"), (KeyPosition.TopLeft, "Top left"), (KeyPosition.TopRight, "Top right")], () => k.Position, v => k.Position = v);
@@ -467,6 +468,33 @@ public sealed class PropertiesPanel : UserControl
         }
     }
 
+    /// <summary>What a file in the clip list is. It is read in the background and filled in when it is there.</summary>
+    async void BuildFile(LibraryItem item)
+    {
+        Title(item.Name);
+        var picture = new Image { MaxHeight = 220, HorizontalAlignment = HorizontalAlignment.Left, IsVisible = item.Main is not AudioClip };
+        Avalonia.Automation.AutomationProperties.SetName(picture, "Thumbnail");
+        _stack.Children.Add(picture);
+        var reading = new TextBlock { Text = "Reading…", Foreground = Look.Dim, FontSize = 12 };
+        _stack.Children.Add(reading);
+
+        var details = await FileDetails.Read(item);
+        // Something else was selected meanwhile, and the panel is no longer about this file
+        if (!_stack.Children.Remove(reading)) return;
+        if (details.Thumbnail is { } png) picture.Source = new Avalonia.Media.Imaging.Bitmap(new MemoryStream(png));
+        else picture.IsVisible = false;
+        void Rows(string title, IReadOnlyList<(string Name, string Value)> rows)
+        {
+            if (rows.Count == 0) return;
+            Title(title);
+            foreach (var (name, value) in rows) Row(name, new SelectableTextBlock { Text = value, TextWrapping = TextWrapping.Wrap, Foreground = Look.Text, FontSize = 12 });
+        }
+        Rows("File", details.File);
+        Rows(item.Main switch { ImageClip => "About the picture", VideoClip => "About the video", _ => "About the sound" }, details.Meta);
+        if (item.Main is ImageClip && details.Meta.Count == 0)
+            _stack.Children.Add(new TextBlock { Text = "The picture holds nothing about when or how it was taken.", TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12, Margin = new Thickness(0, 8, 0, 0) });
+    }
+
     void BuildProject()
     {
         Title("Project");
@@ -487,8 +515,8 @@ public sealed class PropertiesPanel : UserControl
         _stack.Children.Add(new TextBlock
         {
             Foreground = Look.Dim, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap,
-            Text = "Space  play or pause\nS  split at the playhead\nK  add keyframe\nShift+K  remove keyframe\nCtrl+Shift+K  remove all keyframes\nDelete  delete clip\nShift+Delete  delete and close the gap\n← →  one frame, with Shift one second\n"
-                + "Page Up, Page Down  previous, next clip\nHome, End  start and end\nCtrl+click  select several clips\nCtrl+C, Ctrl+V  copy, paste at the playhead\nCtrl+Z, Ctrl+Y  undo, redo\nCtrl+N, Ctrl+O, Ctrl+S  new, open, save\nCtrl+wheel  zoom the timeline\n\nDrag a track's name to move the track, double-click it to rename it, and right-click it to delete the track.",
+            Text = "Space  play or pause\nS  split at the playhead\nK  add keyframe\nShift+K  remove keyframe\nCtrl+Shift+K  remove all keyframes\nDelete  remove clip\nShift+Delete  remove and close the gap\n← →  one frame, with Shift one second\n"
+                + "Page Up, Page Down  previous, next clip\nHome, End  start and end\nCtrl+click  select several clips\nCtrl+C, Ctrl+V  copy, paste at the playhead\nCtrl+Z, Ctrl+Y  undo, redo\nCtrl+N, Ctrl+O, Ctrl+S  new, open, save\nCtrl+wheel  zoom the timeline\n\nDrag a track's name to move the track, double-click it to rename it, and right-click it to remove the track.",
         });
     }
 }

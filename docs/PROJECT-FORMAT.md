@@ -109,6 +109,7 @@ A recording with the mouse, an arrow that is drawn on and bends, and the recorde
 | `Width`, `Height` | 1920, 1080 | Size of the picture. An odd size loses one pixel in an MP4 |
 | `Fps` | 30 | Frames a second in the exported video |
 | `Tracks` | none | List of [tracks](#track) |
+| `Library` | none | The [clip list](#clip-list): all files of the project, also those on no track |
 
 There is no length: a project ends with its last clip.
 
@@ -123,6 +124,15 @@ There is no length: a project ends with its last clip.
 | `Clips` | none | List of [clips](#clips), ordered by `Start` |
 
 Visual tracks are drawn in the order of the file, so **the last one is on top**. (The timeline lists the top one first.) Clips on the same track must not overlap.
+
+## Clip list
+
+`Library` holds the files that the program lists at the left. It may be left out: files that are used on the tracks are added to it when the project is opened.
+
+| Name | Default | Meaning |
+|---|---|---|
+| `Name` | empty | Shown in the list |
+| `Clips` | none | The [clips](#clips) the file becomes when it is put on the tracks, the main one first: a video with its sound, or a recording with all its sounds. `Start` is not used |
 
 ## Clips
 

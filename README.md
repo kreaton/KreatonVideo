@@ -11,7 +11,7 @@
 
 ⬇️ **[Download the installer](https://github.com/kreaton/KreatonVideo/releases/latest/download/KreatonVideo-win-Setup.exe)** · [How to install](#install)
 
-![Kreaton Video with a small project: a picture with text, a callout and a bent arrow, and the tracks below](images/screenshot.png)
+![Kreaton Video with a small project: a picture with text, a callout and a bent arrow, the clip list at the left and the tracks below](images/screenshot.png)
 
 **A screen recorder and simple video editor for Windows.**
 
@@ -32,16 +32,18 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 - **Records** a screen or a window, with the computer's sound and the microphone as separate tracks
 - **Draws the mouse pointer afterwards**: change its size and colour, smooth its movement, highlight it and show rings where you click, all after recording
 - **Shows keypresses**, if you ask it to record them: choose their place, size and colour afterwards, and remove the ones you don't want
+- **A clip list** at the left with all files of the project. Drop files there to have them ready, and drag them to a track when you need them. Click one to see a thumbnail and its details, such as when and how a photo was taken
 - **Objects**: rectangle, ellipse, line, arrow, block arrow, star, callout, text, emoticon, highlight and blur. Lines and arrows can be bent into curves
 - **Animation**: ready-made ones such as pop in, slide in and draw on, or your own keyframes for position, size, rotation, opacity and more
 - **Transitions**: cross fade, fade through black or white, slide, push, wipe, circle and zoom
 - **As many video and audio tracks as you need**, with trimming, splitting, fades and cross fades. Rename a track, drag it to another place, and hide or mute it
 - **Volume that changes along the way**: set keyframes on a sound and drag them up, down and sideways
+- **Recent projects** are in the File menu
 - Exports MP4 (H.264 and AAC) in the picture size and frame rate of the project
 
 ## Getting started
 
-1. Click **Record** to record the screen, or **Import** to add video, sound or pictures. You can choose or drop several files at once: they are placed one after another in the order of their names, with sound files on a track below.
+1. Click **Record** to record the screen, or **Import** to add video, sound or pictures. You can choose or drop several files at once: they are placed one after another in the order of their names, with sound files on a track below. To collect files without using them yet, drop them on the clip list at the left, and drag them to a track later.
 2. Click an icon on the left to add an object; hold the mouse over it to see what it is. It is placed at the playhead, on a track of its own above the video.
 3. Move and resize it in the picture, and set its colours and animation on the right.
 4. For a transition, click one clip, Ctrl+click the next one on the same track, and pick a transition on the right.
@@ -53,11 +55,12 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 | --- | --- |
 | Space | Play or pause |
 | S | Split at the playhead |
-| Delete, Shift+Delete | Delete the clip, delete it and close the gap |
+| Delete, Shift+Delete | Remove the clip, remove it and close the gap. Right-click a clip for the same. Its file stays on the disk |
 | K, Shift+K, Ctrl+Shift+K | Add, remove, clear all keyframes |
 | ← →, with Shift | One frame, one second |
 | Page Up, Page Down | Previous, next clip |
 | Home, End | Start, end |
+| Double-click a file in the clip list | Add it at the playhead |
 | Ctrl+click | Select several clips |
 | Double-click a track's name | Rename it |
 | Drag a track's name | Move it up or down |
@@ -73,8 +76,10 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 - Keypresses are only recorded when you tick **Keypresses**. It saves shortcuts and special keys such as Ctrl+S and Enter. Ordinary typing is only saved if you choose **Everything that is typed**, and then passwords are in the file too. Only keys pressed in the recorded window, or on the recorded screen, are saved.
 - Keys pressed in programs that run as administrator can't be recorded.
 - Projects (`.kvproj`) refer to the files they use and don't contain them, so don't move or delete those files. [PROJECT-FORMAT.md](docs/PROJECT-FORMAT.md) describes the format.
+- Removing a clip, or a file from the clip list, never deletes the file itself.
+- The list of recent projects is kept in `%APPDATA%\KreatonVideo\recent.json`. Clear it in **File > Recent projects**.
 - Video and sound are decoded by Windows, so the app opens the formats that Windows itself can play.
-- A video and its sound are separate clips. Select both when you want to split or delete them together.
+- A video and its sound are separate clips. Select both when you want to split or remove them together.
 - There is no automatic zoom on clicks and no captions yet.
 - **Portable:** unpack [KreatonVideo-win-Portable.zip](https://github.com/kreaton/KreatonVideo/releases/latest/download/KreatonVideo-win-Portable.zip) instead of installing. It needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 - The only network traffic is the update check against this repository's releases. Recordings stay on your PC.
@@ -101,7 +106,7 @@ The app is built with Avalonia on .NET 10. Installs and updates use Velopack.
 | Folder | What's there |
 |---|---|
 | `src/KreatonVideo.Engine` | Project model, keyframes, drawing, decoding and encoding, sound mixing and recording. No user interface |
-| `src/KreatonVideo` | The program: `MainWindow`, `HeaderBar` (the title bar), `PreviewControl`, `TimelineControl` and `PropertiesPanel` |
+| `src/KreatonVideo` | The program: `MainWindow`, `HeaderBar` (the title bar), `ClipList`, `PreviewControl`, `TimelineControl` and `PropertiesPanel` |
 | `src/KreatonVideo/BuildInfo`, `Updater`, `Program` | Version stamping, background updates and Velopack's start-up hook |
 | `tests/KreatonVideo.Tests` | xUnit tests: `ModelTests`, `MediaTests` for drawing, encoding and sound, and `WindowTests` for the real window with a simulated mouse |
 | `docs/PROJECT-FORMAT.md` | The project format. A test checks that every setting is described there |

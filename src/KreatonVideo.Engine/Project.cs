@@ -19,6 +19,8 @@ public sealed class Project
     public int Height { get; set; } = 1080;
     public int Fps { get; set; } = 30;
     public List<Track> Tracks { get; set; } = [];
+    /// <summary>The clip list: every file of the project, also those that are on no track.</summary>
+    public List<LibraryItem> Library { get; set; } = [];
 
     [JsonIgnore] public double Duration => Tracks.SelectMany(t => t.Clips).Select(c => c.End).DefaultIfEmpty(0).Max();
     [JsonIgnore] public IEnumerable<Clip> AllClips => Tracks.SelectMany(t => t.Clips);
@@ -71,6 +73,24 @@ public sealed class Project
             var track = Tracks.Find(t => t.Kind == part.Kind && part.Clips.All(c => t.HasRoom(c.Start, c.End))) ?? AddTrack(part.Kind);
             foreach (var clip in part.Clips) track.Add(clip);
         }
+        foreach (var item in parts.Library) Remember(item);
+    }
+
+    /// <summary>Adds a file to the clip list, unless it is there already.</summary>
+    public bool Remember(LibraryItem item)
+    {
+        if (Library.SelectMany(i => i.Paths).Intersect(item.Paths, StringComparer.OrdinalIgnoreCase).Any()) return false;
+        Library.Add(item);
+        return true;
+    }
+
+    /// <summary>Sees to it that the files of all clips on the tracks are in the clip list, which older projects don't have.</summary>
+    public void CompleteLibrary()
+    {
+        Library.RemoveAll(i => i.Clips.Count == 0);
+        var known = Library.SelectMany(i => i.Paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in AllClips.Where(c => LibraryItem.PathOf(c) is { } path && !known.Contains(path)).GroupBy(c => LibraryItem.PathOf(c)!, StringComparer.OrdinalIgnoreCase).ToList())
+            Library.Add(LibraryItem.From(file));
     }
 
     public Track AddTrack(TrackKind kind)
@@ -79,6 +99,18 @@ public sealed class Project
         var track = new Track { Kind = kind, Name = kind == TrackKind.Visual ? $"Video {n}" : $"Audio {n}" };
         Tracks.Add(track);
         return track;
+    }
+
+    /// <summary>Takes clips off their tracks, and when asked moves what comes after them on the track up to where they began.</summary>
+    public void Remove(IEnumerable<Clip> clips, bool closeGap)
+    {
+        // From the last one, so that closing a gap doesn't move a clip that is still to be removed
+        foreach (var clip in clips.OrderByDescending(c => c.Start).ToList())
+        {
+            if (TrackOf(clip) is not { } track) continue;
+            track.Clips.Remove(clip);
+            if (closeGap) foreach (var c in track.Clips.Where(c => c.Start >= clip.End - 0.001)) c.Start -= clip.Duration;
+        }
     }
 
     /// <summary>Moves a track to the place of another one. Those in between move up or down by one.</summary>
@@ -127,6 +159,14 @@ public sealed class Track
 
     public bool HasRoom(double start, double end, Clip? except = null) =>
         Clips.All(c => c == except || c.End <= start + Slack || c.Start >= end - Slack);
+
+    /// <summary>The start closest to the one asked for where a clip fits, next to another one if need be.</summary>
+    public double? Nearest(double start, double length, Clip? except = null)
+    {
+        if (HasRoom(start, start + length, except)) return start;
+        var places = Clips.Where(c => c != except).SelectMany(c => new[] { c.End, c.Start - length }).Where(s => s >= 0 && HasRoom(s, s + length, except)).ToList();
+        return places.Count == 0 ? null : places.MinBy(s => Math.Abs(s - start));
+    }
 
     public Clip? At(double time) => Clips.Find(c => time >= c.Start && time < c.End);
 

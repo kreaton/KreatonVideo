@@ -127,7 +127,8 @@ public sealed class TimelineControl : Control
                 DrawHeader(ctx, rows[i], y);
             }
         }
-        if (rows.Count == 0)
+        DrawGuest(ctx, rows);
+        if (rows.Count == 0 && _guest == null)
             ctx.DrawText(Label("Record the screen, import a file or add a shape to begin. You can also drop files here.", 13, Look.Dim), new Point(Header + 20, Ruler + 24));
 
         DrawRuler(ctx, size, line);
@@ -304,6 +305,13 @@ public sealed class TimelineControl : Control
             e.Handled = true;
             return;
         }
+        if (buttons.IsRightButtonPressed && Hit(p).Clip is { } under)
+        {
+            // One of several selected clips stands for all of them
+            if (!_editor.Marked.Contains(under)) _editor.Selected = under;
+            ClipMenu();
+            e.Handled = true;
+        }
         if (!buttons.IsLeftButtonPressed) return;
         (_mode, _clip, _key) = Hit(p);
         if (_clip != null && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0)
@@ -356,6 +364,51 @@ public sealed class TimelineControl : Control
     {
         ShowRow(Rows.IndexOf(track));
         RenameAsked?.Invoke(track);
+    }
+
+    // ---- From the clip list ----
+
+    (LibraryItem Item, Track? Track, double Start)? _guest;
+
+    /// <summary>The place in the project below the mouse, or null when it isn't over the tracks.</summary>
+    public (Track? Track, double Time)? TargetAt(LibraryItem item, Point p)
+    {
+        if (!new Rect(Bounds.Size).Contains(p)) return null;
+        var rows = Rows;
+        int row = p.Y < Ruler ? -1 : RowAt(p.Y);
+        return (row >= 0 && row < rows.Count ? rows[row] : null, Snap(Math.Max(0, ToTime(Math.Max(Header, p.X))), null));
+    }
+
+    /// <summary>Shows where a file from the clip list would go. Tells whether it can be dropped there.</summary>
+    public bool Hover(LibraryItem item, Point p)
+    {
+        _guest = null;
+        if (TargetAt(item, p) is { } target)
+        {
+            var (track, start) = Importer.Target(_editor.Project, item, target.Time, target.Track);
+            _guest = (item, track, start);
+        }
+        InvalidateVisual();
+        return _guest != null;
+    }
+
+    public void EndHover()
+    {
+        _guest = null;
+        InvalidateVisual();
+    }
+
+    void DrawGuest(DrawingContext ctx, List<Track> rows)
+    {
+        if (_guest is not { } g) return;
+        var clip = g.Track == null ? g.Item.Main : g.Item.Clips.First(c => LibraryItem.KindOf(c) == g.Track.Kind);
+        // A new track has no row yet, so it is shown in the free space below the others
+        var rect = new Rect(ToX(g.Start), RowY(g.Track == null ? rows.Count : rows.IndexOf(g.Track)) + 3, Math.Max(4, clip.Duration * _scale), RowHeight - 6);
+        using (ctx.PushClip(new Rect(Header, Ruler, Math.Max(0, Bounds.Width - Header), Math.Max(0, Bounds.Height - Ruler))))
+        {
+            ctx.DrawRectangle(new SolidColorBrush(Colors.White, 0.18), new Pen(Brushes.White, 1.5, DashStyle.Dash), rect, 4, 4);
+            ctx.DrawText(Label(g.Track == null ? g.Item.Name + "  (new track)" : g.Item.Name, 12, Look.Text), new Point(Math.Max(rect.X, Header) + 7, rect.Y + 3));
+        }
     }
 
     void Seek(double x) => _editor.Playhead = Math.Round(Math.Max(0, ToTime(x)) * _editor.Project.Fps) / _editor.Project.Fps;
@@ -432,21 +485,15 @@ public sealed class TimelineControl : Control
         double length = clip.Duration, start = _start + delta;
         double byStart = Snap(start, clip), byEnd = Snap(start + length, clip) - length;
         start = Math.Max(0, Math.Abs(byStart - start) > 0 && (byEnd == start || Math.Abs(byStart - start) <= Math.Abs(byEnd - start)) ? byStart : byEnd);
-        if (!target.HasRoom(start, start + length, clip))
-        {
-            // Goes to the nearest place where it fits, next to another clip
-            var places = target.Clips.Where(c => c != clip).SelectMany(c => new[] { c.End, c.Start - length })
-                .Where(s => s >= 0 && target.HasRoom(s, s + length, clip)).ToList();
-            if (places.Count == 0) return;
-            start = places.MinBy(s => Math.Abs(s - start));
-        }
+        if (target.Nearest(start, length, clip) is not { } place) return;
+        start = place;
         clip.Start = start;
         if (target != track) { track.Clips.Remove(clip); target.Clips.Add(clip); }
         target.Sort();
     }
 
     /// <summary>Pulls a time to the edge of another clip or the playhead when it is close.</summary>
-    double Snap(double time, Clip clip)
+    double Snap(double time, Clip? clip)
     {
         var points = _editor.Project.AllClips.Where(c => c != clip).SelectMany(c => new[] { c.Start, c.End }).Append(0).Append(_editor.Playhead);
         double best = points.MinBy(p => Math.Abs(p - time));
@@ -473,6 +520,23 @@ public sealed class TimelineControl : Control
         e.Handled = true;
     }
 
+    /// <summary>The menu that was opened last with the right button.</summary>
+    public ContextMenu? Menu { get; private set; }
+
+    static MenuItem Item(string text, Action action)
+    {
+        var item = new MenuItem { Header = text };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    void ClipMenu()
+    {
+        string what = _editor.Marked.Count == 1 ? "Remove" : $"Remove {_editor.Marked.Count} clips";
+        Menu = new ContextMenu { ItemsSource = new[] { Item(what, () => _editor.RemoveMarked(false)), Item(what + (_editor.Marked.Count == 1 ? " and close the gap" : " and close the gaps"), () => _editor.RemoveMarked(true)) } };
+        Menu.Open(this);
+    }
+
     void TrackMenu(Track track)
     {
         var tracks = _editor.Project.Tracks;
@@ -483,14 +547,8 @@ public sealed class TimelineControl : Control
             if (to < 0 || to >= same.Count) return;
             _editor.Project.MoveTrack(track, same[to]);
         });
-        MenuItem Item(string text, Action action)
-        {
-            var item = new MenuItem { Header = text };
-            item.Click += (_, _) => action();
-            return item;
-        }
         int up = track.Kind == TrackKind.Visual ? 1 : -1;
-        var menu = new ContextMenu
+        Menu = new ContextMenu
         {
             ItemsSource = new[]
             {
@@ -498,10 +556,10 @@ public sealed class TimelineControl : Control
                 Item(SwitchName(track), () => Switch(track)),
                 Item("Move up", () => Shift(up)),
                 Item("Move down", () => Shift(-up)),
-                Item(track.Clips.Count == 0 ? "Delete track" : $"Delete track with {track.Clips.Count} clip(s)", () => _editor.Edit(() => tracks.Remove(track))),
+                Item(track.Clips.Count == 0 ? "Remove track" : $"Remove track with {track.Clips.Count} clip(s)", () => _editor.Edit(() => tracks.Remove(track))),
             },
         };
-        menu.Open(this);
+        Menu.Open(this);
     }
 }
 

@@ -164,7 +164,7 @@ public class ModelTests
         var p = Project.FromJson(text[from..text.IndexOf("```", from, StringComparison.Ordinal)]);
         Assert.Equal(["video", "shape", "audio"], p.AllClips.Select(c => c switch { VideoClip => "video", ShapeClip => "shape", _ => "audio" }));
         // Every setting there is has to be described
-        var names = new[] { typeof(Project), typeof(Track), typeof(Transition), typeof(Animated), typeof(Keyframe), typeof(CursorSettings), typeof(KeySettings), typeof(KeyTrack), typeof(KeyPress), typeof(VideoClip), typeof(ImageClip), typeof(ShapeClip), typeof(AudioClip), typeof(CursorTrack), typeof(CursorSample), typeof(CursorClick), typeof(CursorShape) }
+        var names = new[] { typeof(Project), typeof(LibraryItem), typeof(Track), typeof(Transition), typeof(Animated), typeof(Keyframe), typeof(CursorSettings), typeof(KeySettings), typeof(KeyTrack), typeof(KeyPress), typeof(VideoClip), typeof(ImageClip), typeof(ShapeClip), typeof(AudioClip), typeof(CursorTrack), typeof(CursorSample), typeof(CursorClick), typeof(CursorShape) }
             .SelectMany(t => t.GetProperties()).Where(x => !x.IsDefined(typeof(System.Text.Json.Serialization.JsonIgnoreAttribute), true) && x.CanWrite).Select(x => x.Name)
             .Concat(new[] { typeof(ShapeKind), typeof(TransitionKind), typeof(TrackKind), typeof(Easing), typeof(KeyPosition) }.SelectMany(Enum.GetNames)).Distinct();
         Assert.All(names, n => Assert.Contains($"`{n}`", text));
@@ -202,5 +202,37 @@ public class ModelTests
         var other = new Project();
         Assert.Equal([0.0, 3, 1], copied.Paste(other, 0).Select(c => c.Start));
         Assert.Equal([TrackKind.Visual, TrackKind.Audio], other.Tracks.Select(t => t.Kind));
+    }
+
+    [Fact]
+    public void Clip_list_knows_the_files_on_the_tracks_and_puts_them_where_there_is_room()
+    {
+        // From an older file: a video that was cut in two and zoomed, with its sound
+        var p = new Project();
+        p.Place(new VideoClip { Name = "a", Path = @"C:\x\a.mp4", In = 2, Duration = 3, SourceDuration = 9, CursorPath = "c.json", Width = new(1920), Height = new(1080) }, TrackKind.Visual);
+        p.Place(new VideoClip { Name = "a", Path = @"C:\X\A.mp4", In = 5, Start = 3, Duration = 1, SourceDuration = 9 }, TrackKind.Visual);
+        p.Place(new AudioClip { Name = "a", Path = @"C:\x\a.mp4", Duration = 4, SourceDuration = 9 }, TrackKind.Audio);
+        p.Place(ShapeClip.Create(ShapeKind.Star, p, 0), TrackKind.Visual);
+        p.CompleteLibrary();
+        p.CompleteLibrary();
+        var item = Assert.Single(p.Library);
+        Assert.Equal(("a", 2, 9.0, "c.json"), (item.Name, item.Clips.Count, item.Main.Duration, ((VideoClip)item.Main).CursorPath));
+        Assert.True(item.IsUsed(p));
+        Assert.Equal(p.ToJson(), Project.FromJson(p.ToJson()).ToJson());
+
+        Track low = p.Tracks[0], sound = p.Tracks[1];
+        // In the middle of what is there it goes right behind it, together with its sound
+        var added = Importer.Add(p, item, 3.5, low);
+        Assert.Equal((4.0, low), (added.Start, p.TrackOf(added)));
+        Assert.Equal(4, sound.Clips[1].Start);
+        // On the sound track, the sound decides, and the picture finds a place of its own
+        added = Importer.Add(p, item, 20, sound);
+        Assert.Equal((20, 20), (added.Start, sound.Clips[2].Start));
+        // No track: a new one when none has room
+        int before = p.Tracks.Count;
+        (p.Width, p.Height) = (640, 360);
+        added = Importer.Add(p, item, 1);
+        Assert.Equal((1, 640.0, 320.0), (added.Start, ((VisualClip)added).Width.Value, ((VisualClip)added).X.Value));
+        Assert.Equal(before + 2, p.Tracks.Count);
     }
 }

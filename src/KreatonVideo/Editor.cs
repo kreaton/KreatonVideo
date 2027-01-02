@@ -30,7 +30,8 @@ public sealed class Editor
         get => Marked.FirstOrDefault();
         set
         {
-            if (value == null ? _marked.Count == 0 : _marked.Count == 1 && _marked[0] == value.Id) return;
+            if (_listed == null && (value == null ? _marked.Count == 0 : _marked.Count == 1 && _marked[0] == value.Id)) return;
+            _listed = null;
             _marked = value == null ? [] : [value.Id];
             SelectionChanged?.Invoke();
         }
@@ -39,9 +40,23 @@ public sealed class Editor
     /// <summary>All selected clips. The first one is Selected.</summary>
     public IReadOnlyList<Clip> Marked => [.. _marked.Select(Project.Find).OfType<Clip>()];
 
+    LibraryItem? _listed;
+    /// <summary>The file that is selected in the clip list. Then no clip on the tracks is.</summary>
+    public LibraryItem? Listed
+    {
+        get => _listed;
+        set
+        {
+            if (value == _listed) return;
+            (_listed, _marked) = (value, []);
+            SelectionChanged?.Invoke();
+        }
+    }
+
     /// <summary>Selects these clips and no others.</summary>
     public void Mark(IEnumerable<Clip> clips)
     {
+        _listed = null;
         _marked = [.. clips.Select(c => c.Id)];
         SelectionChanged?.Invoke();
     }
@@ -49,6 +64,7 @@ public sealed class Editor
     /// <summary>Adds a clip to the selected ones, or takes it out again.</summary>
     public void ToggleMark(Clip clip)
     {
+        _listed = null;
         if (!_marked.Remove(clip.Id)) _marked.Add(clip.Id);
         SelectionChanged?.Invoke();
     }
@@ -122,7 +138,9 @@ public sealed class Editor
             _before = null;
         }
         Dirty = true;
+        Project.CompleteLibrary();
         Snapshot = Project.Clone();
+        if (_listed != null && !Project.Library.Contains(_listed)) Listed = null;
         Changed?.Invoke();
     }
 
@@ -134,6 +152,14 @@ public sealed class Editor
         (_mergeKey, _mergeTime) = (mergeKey, now);
         change();
         Touch();
+    }
+
+    /// <summary>Takes the selected clips off the tracks. Their files stay on the disk, and in the clip list.</summary>
+    public void RemoveMarked(bool closeGap)
+    {
+        if (Marked is not { Count: > 0 } clips) return;
+        Edit(() => Project.Remove(clips, closeGap));
+        Selected = null;
     }
 
     public void Undo() => Step(_undo, _redo);
@@ -153,12 +179,15 @@ public sealed class Editor
         _undo.Clear(); _redo.Clear();
         _before = _mergeKey = null;
         (_marked, FilePath, Dirty) = ([], path, false);
+        project.CompleteLibrary();
         Replace(project);
         Playhead = 0;
     }
 
     void Replace(Project project)
     {
+        // The same file in the other project, when it is there
+        if (_listed != null) _listed = project.Library.Find(i => i.Paths.Intersect(_listed.Paths, StringComparer.OrdinalIgnoreCase).Any());
         Project = project;
         Snapshot = project.Clone();
         SelectionChanged?.Invoke();

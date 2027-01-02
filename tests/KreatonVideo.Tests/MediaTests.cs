@@ -253,6 +253,75 @@ public sealed class MediaTests(ITestOutputHelper output) : IDisposable
         Assert.InRange(Peak(1.6), 0, 0.001);
     }
 
+    /// <summary>A photo with what a camera writes into it (EXIF).</summary>
+    internal static void MakePhoto(string path)
+    {
+        using var b = new SKBitmap(1600, 1000);
+        using var c = new SKCanvas(b);
+        c.Clear(new SKColor(70, 130, 180));
+        using var sun = new SKPaint { Color = new SKColor(255, 193, 7), IsAntialias = true };
+        c.DrawCircle(1100, 400, 200, sun);
+        c.Flush();
+        using var encoded = b.Encode(SKEncodedImageFormat.Jpeg, 90);
+        byte[] jpg = encoded.ToArray();
+
+        byte[] Text(string s) => System.Text.Encoding.ASCII.GetBytes(s + "\0");
+        byte[] Ratio(uint x, uint y) => [.. BitConverter.GetBytes(x), .. BitConverter.GetBytes(y)];
+        // A directory of values: each has a tag, a type, a count and four bytes, which hold the value or where it is
+        byte[] Directory(int at, params (ushort Tag, ushort Type, byte[] Data)[] entries)
+        {
+            var head = new List<byte>(BitConverter.GetBytes((ushort)entries.Length));
+            var body = new List<byte>();
+            int bodyAt = at + 2 + entries.Length * 12 + 4;
+            foreach (var (tag, type, data) in entries)
+            {
+                int unit = type switch { 2 => 1, 3 => 2, 4 => 4, _ => 8 };
+                head.AddRange([.. BitConverter.GetBytes(tag), .. BitConverter.GetBytes(type), .. BitConverter.GetBytes(data.Length / unit)]);
+                if (data.Length <= 4) { head.AddRange(data); head.AddRange(new byte[4 - data.Length]); }
+                else { head.AddRange(BitConverter.GetBytes(bodyAt + body.Count)); body.AddRange(data); if (body.Count % 2 == 1) body.Add(0); }
+            }
+            return [.. head, 0, 0, 0, 0, .. body];
+        }
+        byte[] First(int exifAt) => Directory(8, (0x10F, 2, Text("Canon")), (0x110, 2, Text("Canon EOS R6")), (0x8769, 4, BitConverter.GetBytes(exifAt)));
+        int second = 8 + First(0).Length;
+        byte[] tiff = [(byte)'I', (byte)'I', 42, 0, 8, 0, 0, 0, .. First(second), .. Directory(second, (0x829A, 5, Ratio(1, 250)), (0x829D, 5, Ratio(28, 10)),
+            (0x8827, 3, BitConverter.GetBytes((ushort)400)), (0x9003, 2, Text("2026:07:14 21:30:00")), (0x920A, 5, Ratio(50, 1)))];
+        int length = 2 + 6 + tiff.Length;
+        File.WriteAllBytes(path, [0xFF, 0xD8, 0xFF, 0xE1, (byte)(length >> 8), (byte)length, .. "Exif\0\0"u8, .. tiff, .. jpg[2..]]);
+    }
+
+    [Fact]
+    public async Task Details_of_files_are_read()
+    {
+        MakePhoto(At("photo.jpg"));
+        var p = new Project();
+        var d = await FileDetails.Read(Importer.Read(p, At("photo.jpg")));
+        output.WriteLine(string.Join("\n", d.File.Concat(d.Meta)));
+        var all = d.File.Concat(d.Meta).ToDictionary(x => x.Name, x => x.Value);
+        Assert.Equal(("photo.jpg", "1600 × 1000", "Canon EOS R6", "1/250 s", "400", "50 mm"), (all["File"], all["Picture size"], all["Camera"], all["Shutter"], all["ISO"], all["Focal length"]));
+        Assert.Equal((2.8).ToString("'f/'0.#"), all["Aperture"]);
+        Assert.Equal(new DateTime(2026, 7, 14, 21, 30, 0).ToString("g"), all["Taken"]);
+        using (var small = SKBitmap.Decode(d.Thumbnail))
+        {
+            Assert.Equal((600, 375), (small.Width, small.Height));
+            Assert.Equal(255, small.GetPixel(412, 150).Red, 6.0);
+        }
+
+        MakeVideo(At("up.mp4"), Even(60), new SKColor(200, 60, 30), new SKColor(20, 90, 180), 640, 360, 90);
+        d = await FileDetails.Read(Importer.Read(p, At("up.mp4")));
+        output.WriteLine(string.Join("\n", d.File.Concat(d.Meta)));
+        Assert.Contains(("Picture size", "360 × 640"), d.File);
+        using (var small = SKBitmap.Decode(d.Thumbnail)) Assert.True(small.Height > small.Width);
+
+        MakeTone(At("t.wav"), 2, 440, 0.4f);
+        var tone = Importer.Read(p, At("t.wav"));
+        d = await FileDetails.Read(tone);
+        output.WriteLine(string.Join("\n", d.File.Concat(d.Meta)));
+        Assert.Null(d.Thumbnail);
+        File.Delete(At("t.wav"));
+        Assert.Contains((await FileDetails.Read(tone)).File, x => x.Name == "Problem");
+    }
+
     [Fact]
     public async Task Volume_follows_its_keyframes()
     {

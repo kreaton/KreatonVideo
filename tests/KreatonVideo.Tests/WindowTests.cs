@@ -12,8 +12,11 @@ namespace KreatonVideo.Tests;
 /// <summary>Uses the real window with a simulated mouse and keyboard.</summary>
 public sealed class WindowTests : IDisposable
 {
-    public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+    public static AppBuilder BuildAvaloniaApp()
+    {
+        Recents.FilePath = Path.Combine(Directory.CreateTempSubdirectory("kvrecent").FullName, "sub", "recent.json");    // never the real list
+        return AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+    }
 
     static readonly HeadlessUnitTestSession Session = HeadlessUnitTestSession.StartNew(typeof(WindowTests));
     readonly string _dir = Directory.CreateTempSubdirectory("kvtest").FullName;
@@ -68,10 +71,20 @@ public sealed class WindowTests : IDisposable
         var e = w.Editor;
         string path = Path.Combine(_dir, "keys.json");
         new KeyTrack { Presses = [new(1, ["Ctrl", "S"], false), new(4, ["p"], true), new(4.1, ["w"], true), new(7, ["Enter"], false), new(30, ["F5"], false)] }.Save(path);
-        var clip = new VideoClip { Path = "none.mp4", KeysPath = path, SourceDuration = 40, Duration = 10, Start = 2 };
+        var clip = new VideoClip { Path = "none.mp4", CursorPath = "none.json", KeysPath = path, SourceDuration = 40, Duration = 10, Start = 2 };
         e.Edit(() => e.Project.Place(clip, TrackKind.Visual));
         e.Selected = clip;
         await Settle();
+        bool Has(string box) => w.GetVisualDescendants().OfType<CheckBox>().Any(c => c.Content as string == box);
+        Assert.False(Has("Show pointer") || Has("Show keypresses"));
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "recording.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        Click(w, "Mouse pointer");
+        Click(w, "Keypresses");
+        await Settle();
+        Assert.True(Has("Show pointer") && Has("Show keypresses"));
+        Click(w, "Mouse pointer");
+        await Settle();
+        Assert.False(Has("Show pointer"));
         ListBox List() => w.GetVisualDescendants().OfType<ListBox>().First(l => Avalonia.Automation.AutomationProperties.GetName(l) == "Keypresses");
         string Shown() => string.Join(" ", List().ItemsSource!.Cast<KeyGroup>().Select(g => g.Text));
         Assert.Equal("Ctrl+S pw Enter", Shown());       // F5 is past the end of the clip
@@ -699,6 +712,204 @@ public sealed class WindowTests : IDisposable
         int clips = e.Project.AllClips.Count();
         Press(w, PhysicalKey.V, ctrl);
         Assert.Equal(clips, e.Project.AllClips.Count());
+    });
+
+    [Fact]
+    public Task Files_wait_in_the_clip_list_and_are_dragged_to_a_track() => Run(async w =>
+    {
+        var e = w.Editor;
+        var list = Get<ClipList>(w);
+        string picture = Path.Combine(_dir, "Lake.png"), sound = Path.Combine(_dir, "Guitar.wav");
+        using (var b = new SkiaSharp.SKBitmap(64, 36))
+        using (var png = b.Encode(SkiaSharp.SKEncodedImageFormat.Png, 90)) File.WriteAllBytes(picture, png.ToArray());
+        using (var wave = new NAudio.Wave.WaveFileWriter(sound, new NAudio.Wave.WaveFormat(44100, 16, 1)))
+            for (int i = 0; i < 44100 * 3; i++) wave.WriteSample(0);
+        async Task Drop(params string[] files)
+        {
+            var data = new DataTransfer();
+            foreach (string f in files) data.Add(DataTransferItem.CreateFile((await w.StorageProvider.TryGetFileFromPathAsync(new Uri(f)))!));
+            var p = In(list, w, 80, 200);
+            w.DragDrop(p, Avalonia.Input.Raw.RawDragEventType.DragEnter, data, DragDropEffects.Copy);
+            w.DragDrop(p, Avalonia.Input.Raw.RawDragEventType.Drop, data, DragDropEffects.Copy);
+            await Settle();
+        }
+        Border Row(string name) => list.GetVisualDescendants().OfType<Border>().First(b => b.Tag is LibraryItem i && i.Name == name);
+        Point Middle(Control c) => In(c, w, c.Bounds.Width / 2, c.Bounds.Height / 2);
+
+        await Drop(picture, sound);
+        await Drop(picture);                                        // there already
+        Assert.Equal(["Lake", "Guitar"], e.Project.Library.Select(i => i.Name));
+        Assert.Empty(e.Project.AllClips);
+        Assert.Equal(["Lake", "Guitar"], Project.FromJson(e.Project.ToJson()).Library.Select(i => i.Name));
+
+        Track low = null!, high = null!, audio = null!;
+        e.Edit(() => { low = e.Project.AddTrack(TrackKind.Visual); high = e.Project.AddTrack(TrackKind.Visual); audio = e.Project.AddTrack(TrackKind.Audio); });
+        await Settle();
+        var line = Get<TimelineControl>(w);
+        Point At(double time, int row) => In(line, w, 128 + time * 60, 26 + 46 * row + 23);
+
+        w.MouseMove(Middle(Row("Lake"))); w.MouseDown(Middle(Row("Lake")), MouseButton.Left);
+        w.MouseMove(At(2, 0)); w.MouseMove(At(4, 1));
+        await Settle();
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "cliplist.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        Assert.Empty(e.Project.AllClips);
+        w.MouseUp(At(4, 1), MouseButton.Left);
+        await Settle();
+        var lake = Assert.IsType<ImageClip>(e.Selected);
+        Assert.Equal((4.0, low), (Math.Round(lake.Start, 2), e.Project.TrackOf(lake)));
+
+        line.ScrollX = 0;
+        line.ZoomBy(60 / (line.Bounds.Width - 128) * line.VisibleSeconds);      // as it was before it was fitted
+        line.ScrollX = 0;
+        await Settle();
+        Drag(w, Middle(Row("Guitar")), At(3, 2));
+        Assert.Equal((3.0, audio), (Math.Round(e.Selected!.Start, 2), e.Project.TrackOf(e.Selected)));
+        await Settle(600);                                          // or it counts as a double-click
+        Drag(w, Middle(Row("Guitar")), At(10, 0));                  // not a track for sound, so it goes to one that is
+        Assert.Equal((10.0, audio), (Math.Round(e.Selected!.Start, 2), e.Project.TrackOf(e.Selected)));
+        int count = e.Project.AllClips.Count();
+        Drag(w, Middle(Row("Lake")), new Point(700, 200));          // dropped beside the tracks
+        Assert.Equal(count, e.Project.AllClips.Count());
+
+        // Deleted from the tracks, it is still in the list, and can be added again at the playhead
+        e.Selected = e.Project.AllClips.OfType<ImageClip>().Single();
+        Press(w, PhysicalKey.Delete);
+        Assert.Equal(2, e.Project.Library.Count);
+        e.Playhead = 7;
+        await Settle(600);
+        for (int i = 0; i < 2; i++) { w.MouseDown(Middle(Row("Lake")), MouseButton.Left); w.MouseUp(Middle(Row("Lake")), MouseButton.Left); }
+        Assert.Equal(7, Assert.IsType<ImageClip>(e.Selected).Start);
+
+        double width = list.Bounds.Width;
+        double Arrow(string name) => Middle(w.GetVisualDescendants().OfType<Button>().First(b => Avalonia.Automation.AutomationProperties.GetName(b) == name)
+            .GetVisualDescendants().OfType<TextBlock>().First(t => t.Text is "‹" or "›")).Y;
+        Assert.Equal(Arrow("Objects"), Arrow("Clips"), 0.1);
+        Click(w, "Clips");
+        await Settle();
+        Assert.Equal(Arrow("Objects"), Arrow("Clips"), 0.1);
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "listfolded.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        Assert.True(list.Bounds.Width < 40 && width > 180);
+        Click(w, "Clips");
+        w.UpdateLayout();
+        Assert.Equal(width, list.Bounds.Width);
+    });
+
+    [Fact]
+    public Task Clips_are_removed_with_the_right_button() => Run(async w =>
+    {
+        var e = w.Editor;
+        string path = Path.Combine(_dir, "a.wav");
+        using (var wave = new NAudio.Wave.WaveFileWriter(path, new NAudio.Wave.WaveFormat(44100, 16, 1))) for (int i = 0; i < 44100 * 2; i++) wave.WriteSample(0);
+        e.Edit(() => { for (int i = 0; i < 4; i++) Importer.AddFile(e.Project, path, i * 2); });
+        await Settle();
+        var line = Get<TimelineControl>(w);
+        double[] Starts() => [.. e.Project.AllClips.Select(c => Math.Round(c.Start, 2))];
+        string[] Names(ContextMenu m) => [.. m.Items.OfType<MenuItem>().Select(i => (string)i.Header!)];
+        async Task Choose(ContextMenu m, string name)
+        {
+            m.Items.OfType<MenuItem>().First(i => (string?)i.Header == name).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            m.Close();
+            await Settle();
+        }
+        async Task<ContextMenu> RightClick(double time)
+        {
+            var p = In(line, w, 128 + time * 60, 26 + 23);
+            w.MouseDown(p, MouseButton.Right); w.MouseUp(p, MouseButton.Right);
+            await Settle();
+            return line.Menu!;
+        }
+
+        var menu = await RightClick(3);
+        Assert.Equal(["Remove", "Remove and close the gap"], Names(menu));
+        Assert.Equal(2, e.Selected!.Start, 2);
+        await Choose(menu, "Remove");
+        Assert.Equal([0, 4, 6], Starts());
+        e.Undo();
+        await Choose(await RightClick(3), "Remove and close the gap");
+        Assert.Equal([0, 2, 4], Starts());
+        e.Mark(e.Project.AllClips.Take(2));
+        menu = await RightClick(1);
+        Assert.Equal("Remove 2 clips and close the gaps", Names(menu)[1]);
+        await Choose(menu, Names(menu)[1]);
+        Assert.Equal([0], Starts());
+
+        // From the clip list it goes from the tracks as well, and the file stays on the disk
+        ContextMenu Listed() => Get<ClipList>(w).GetVisualDescendants().OfType<Border>().First(b => b.Tag is LibraryItem).ContextMenu!;
+        Assert.Contains("Remove from both and close the gaps", Names(Listed()));
+        await Choose(Listed(), "Remove from the list and the tracks");
+        Assert.Empty(e.Project.AllClips);
+        Assert.Empty(e.Project.Library);
+        e.Undo();
+        await Settle();
+        Assert.Single(e.Project.AllClips);
+        Assert.Single(e.Project.Library);
+        e.Selected = e.Project.AllClips.Single();
+        Click(w, "Remove");
+        await Settle();
+        Assert.Equal(["Add at the playhead", "Show in folder", "Remove from the list"], Names(Listed()));
+        await Choose(Listed(), "Remove from the list");
+        Assert.Empty(e.Project.Library);
+        Assert.True(File.Exists(path));
+    });
+
+    [Fact]
+    public Task Clicking_a_file_in_the_list_shows_what_it_is() => Run(async w =>
+    {
+        var e = w.Editor;
+        string photo = Path.Combine(_dir, "Sunset.jpg");
+        MediaTests.MakePhoto(photo);
+        e.Edit(() => Importer.AddFile(e.Project, photo, 0));
+        e.Selected = e.Project.AllClips.Single();
+        await Settle();
+        var panel = Get<PropertiesPanel>(w);
+        bool Has(string text) => panel.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text);
+        var row = Get<ClipList>(w).GetVisualDescendants().OfType<Border>().First(b => b.Tag is LibraryItem);
+        var p = In(row, w, 60, 15);
+        w.MouseDown(p, MouseButton.Left); w.MouseUp(p, MouseButton.Left);
+        Assert.Empty(e.Marked);
+        for (int i = 0; i < 40 && !Has("Canon EOS R6"); i++) await Settle();
+        Assert.True(Has("Sunset.jpg") && Has("1600 × 1000") && Has("Canon EOS R6") && !Has("Reading…"));
+        Assert.NotNull(panel.GetVisualDescendants().OfType<Image>().Single().Source);
+        await Settle();
+        w.CaptureRenderedFrame()!.Save(Path.Combine(AppContext.BaseDirectory, "details.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+
+        e.Selected = e.Project.AllClips.Single();                   // back to the clip on the track
+        await Settle();
+        Assert.True(Has("Picture") && !Has("Canon EOS R6"));
+        e.Listed = e.Project.Library[0];                            // left before it has been read
+        e.Selected = null;
+        await Settle(400);
+        Assert.True(Has("Project") && !Has("Canon EOS R6"));
+        e.Listed = e.Project.Library[0];
+        e.Undo();
+        Assert.Null(e.Listed);
+    });
+
+    [Fact]
+    public Task Recent_projects_are_listed_and_opened() => Run(async w =>
+    {
+        Recents.Clear();
+        MenuItem Menu() => Get<Menu>(w).Items.OfType<MenuItem>().First().Items.OfType<MenuItem>().First(m => (string?)m.Header == "Recent p_rojects");
+        void Choose(MenuItem m) { m.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent)); Dispatcher.UIThread.RunJobs(); }
+        Assert.False(Menu().IsEnabled);
+        string a = Path.Combine(_dir, "my_film.kvproj"), b = Path.Combine(_dir, "b.kvproj");
+        foreach (string path in new[] { a, b }) File.WriteAllText(path, new Project { Width = path == a ? 640 : 320 }.ToJson());
+        Recents.Add(a); Recents.Add(b); Recents.Add(a.ToUpperInvariant()); Recents.Add(a);
+        Assert.Equal([a, b], Recents.List());
+        Assert.True(Menu().IsEnabled);
+        Assert.StartsWith("my__film  –", (string)Menu().Items.OfType<MenuItem>().First().Header!);
+        Choose(Menu().Items.OfType<MenuItem>().ElementAt(1));
+        Assert.Equal((b, 320), (w.Editor.FilePath, w.Editor.Project.Width));
+        Assert.Equal([b, a], Recents.List());
+        File.Delete(a);
+        Choose(Menu().Items.OfType<MenuItem>().ElementAt(1));       // gone, so it is taken off the list
+        Assert.Equal(b, w.Editor.FilePath);
+        Assert.Equal([b], Recents.List());
+        for (int i = 0; i < 12; i++) Recents.Add(Path.Combine(_dir, $"{i}.kvproj"));
+        Assert.Equal(10, Recents.List().Count);
+        await Settle();
+        Choose(Menu().Items.OfType<MenuItem>().Last());
+        Assert.False(Menu().IsEnabled);
     });
 
     [Fact]
