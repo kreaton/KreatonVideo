@@ -254,6 +254,34 @@ public sealed class MediaTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
+    public async Task Volume_follows_its_keyframes()
+    {
+        MakeTone(At("t.wav"), 5, 440, 0.4f);
+        var p = new Project();
+        var clip = new AudioClip { Path = At("t.wav"), Duration = 4, SourceDuration = 5 };
+        var track = p.Place(clip, TrackKind.Audio);
+        clip.Level.SetKey(1, 1, Easing.Linear);
+        clip.Level.SetKey(3, 0);
+        await Mixer.Prepare(p);
+        float Peak(double t) { var m = new float[960]; Mixer.Mix(p, (long)(t * 48000), m); return m.Max(); }
+        void Check()
+        {
+            Assert.InRange(Peak(0.5), 0.38, 0.42);
+            Assert.InRange(Peak(2), 0.18, 0.22);
+            Assert.InRange(Peak(3.2), 0, 0.001);
+        }
+        Check();
+        p.Split(clip, 2.3);                     // sounds the same when it is cut in two, or read from a file
+        Check();
+        p = Project.FromJson(p.ToJson());
+        Check();
+        p.Tracks[0].Volume = 0.5;
+        Assert.InRange(Peak(0.5), 0.19, 0.21);
+        p.Tracks[0].Off = true;
+        Assert.Equal(0, Peak(0.5));
+    }
+
+    [Fact]
     public async Task Cancelled_export_leaves_nothing_behind()
     {
         var p = new Project { Width = 640, Height = 360 };
@@ -264,6 +292,44 @@ public sealed class MediaTests(ITestOutputHelper output) : IDisposable
     }
 
     sealed class Now(CancellationTokenSource c) : IProgress<double> { public void Report(double v) { if (v > 0.2) c.Cancel(); } }
+
+    [Fact]
+    public void Keypresses_are_drawn_while_they_are_fresh()
+    {
+        MakeVideo(At("k.mp4"), Even(240), SKColors.SteelBlue, SKColors.SteelBlue, 1920, 1080);
+        new KeyTrack { Presses = [new(1, ["Ctrl", "Shift", "S"], false), .. "Good morning".Select((ch, i) => new KeyPress(1.6 + i * 0.02, [ch.ToString()], true)), new(2, ["Backspace"], false), new(2.1, ["Backspace"], false)] }.Save(At("keys.json"));
+        var p = new Project();
+        var clip = (VideoClip)Importer.AddFile(p, At("k.mp4"), 0);
+        clip.KeysPath = At("keys.json");
+        using var library = new MediaLibrary();
+        var compositor = new Compositor(library);
+        using var b = new SKBitmap(new SKImageInfo(1920, 1080, SKColorType.Bgra8888, SKAlphaType.Premul));
+        // How much of the top or bottom of the picture differs from the video
+        int Changed(double time, bool top = false, string? save = null)
+        {
+            using (var c = new SKCanvas(b)) { library.NextPass(); compositor.Render(c, p, time); }
+            if (save != null) { using var data = b.Encode(SKEncodedImageFormat.Png, 90); File.WriteAllBytes(save, data.ToArray()); }
+            int n = 0;
+            for (int y = top ? 50 : 900; y < (top ? 180 : 1070); y += 4)
+                for (int x = 400; x < 1900; x += 4)
+                    if (Math.Abs(b.GetPixel(x, y).Blue - SKColors.SteelBlue.Blue) > 40) n++;
+            return n;
+        }
+        Assert.Equal(0, Changed(0.9));
+        int one = Changed(1.1), all = Changed(2.2, save: Path.Combine(AppContext.BaseDirectory, "keypresses.png"));
+        Assert.True(one > 200, $"{one}");
+        Assert.True(all > one * 2, $"{one} {all}");
+        Assert.Equal(0, Changed(5));
+
+        // Zoomed in, they stay in the picture
+        (clip.Width.Value, clip.Height.Value) = (3840, 2160);
+        Assert.InRange(Changed(2.2), all * 0.9, all * 1.1);
+        clip.Keys.Position = KeyPosition.TopRight;
+        Assert.Equal(0, Changed(2.2));
+        Assert.True(Changed(2.2, top: true) > 200);
+        clip.Keys.Removed.AddRange(KeyTrack.Load(At("keys.json")).Presses.Select(k => k.T));
+        Assert.Equal(0, Changed(2.2, top: true));
+    }
 
     [Fact]
     public void All_shapes_draw_something()

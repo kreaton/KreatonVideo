@@ -117,11 +117,12 @@ public static class Mixer
                 scratch ??= new short[frames * 2];
                 long source = (long)Math.Round(clip.In * AudioData.Rate) + startFrame + first - clipStart;
                 int got = data.Read(source, scratch, last - first);
-                float volume = (float)(track.Volume * clip.Volume);
+                float volume = (float)(track.Volume * (clip.Level.IsAnimated ? 1 : clip.Volume));
                 for (int i = 0; i < got; i++)
                 {
                     double t = (double)(startFrame + first + i) / AudioData.Rate - clip.Start;
                     float g = volume * Gain(clip, t, tail) / 32768f;
+                    if (clip.Level.IsAnimated) g *= (float)clip.Level.At(t);
                     stereo[(first + i) * 2] += scratch[i * 2] * g;
                     stereo[(first + i) * 2 + 1] += scratch[i * 2 + 1] * g;
                 }

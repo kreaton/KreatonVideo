@@ -17,14 +17,17 @@ sealed class CursorRecorder : IDisposable
     readonly Dictionary<string, int> _hashes = [];
     volatile bool _stop;
     HookProc? _proc;    // kept here, or it would be collected while Windows still calls it
-    nint _hook;
+    nint _hook, _keyHook;
+    HookProc? _keyProc;
+    readonly KeyRecorder? _keys;
     (int X, int Y) _lastOrigin;
 
     /// <param name="origin">The top left corner of what is recorded, in screen pixels.</param>
     /// <param name="zero">The Stopwatch time at which the recording began.</param>
-    public CursorRecorder(Func<(int X, int Y)> origin, long zero)
+    /// <param name="keys">Is told of every key, when keypresses are recorded too.</param>
+    public CursorRecorder(Func<(int X, int Y)> origin, long zero, KeyRecorder? keys = null)
     {
-        (_origin, _zero) = (origin, zero);
+        (_origin, _zero, _keys) = (origin, zero, keys);
         _lastOrigin = origin();
         _thread = new Thread(Run) { IsBackground = true, Name = "Mouse recorder", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
@@ -38,6 +41,11 @@ sealed class CursorRecorder : IDisposable
         timeBeginPeriod(1);
         _proc = OnMouse;
         _hook = SetWindowsHookExW(14, _proc, GetModuleHandleW(null), 0);
+        if (_keys != null)
+        {
+            _keyProc = OnKey;
+            _keyHook = SetWindowsHookExW(13, _keyProc, GetModuleHandleW(null), 0);
+        }
         try
         {
             while (!_stop)
@@ -50,6 +58,7 @@ sealed class CursorRecorder : IDisposable
         finally
         {
             if (_hook != 0) UnhookWindowsHookEx(_hook);
+            if (_keyHook != 0) UnhookWindowsHookEx(_keyHook);
             timeEndPeriod(1);
         }
     }
@@ -67,6 +76,16 @@ sealed class CursorRecorder : IDisposable
             }
         }
         return CallNextHookEx(_hook, code, w, l);
+    }
+
+    nint OnKey(int code, nint w, nint l)
+    {
+        if (code >= 0)
+        {
+            var data = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(l);
+            _keys!.OnKey(data.Key, (data.Flags & 0x80) != 0, Now);
+        }
+        return CallNextHookEx(_keyHook, code, w, l);
     }
 
     void Sample()

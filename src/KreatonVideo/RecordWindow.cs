@@ -13,6 +13,8 @@ public sealed class RecordWindow : Window
 {
     readonly ListBox _list = new() { Height = 260, Background = Look.Back };
     readonly CheckBox _system = new() { Content = "Computer sound", IsChecked = true }, _microphone = new() { Content = "Microphone" };
+    readonly CheckBox _keys = new() { Content = "Keypresses" };
+    readonly ComboBox _which = new() { ItemsSource = new[] { "Shortcuts and special keys", "Everything that is typed" }, SelectedIndex = 0, IsVisible = false };
     readonly ComboBox _rate = new() { ItemsSource = new[] { "30 frames a second", "60 frames a second" }, SelectedIndex = 0 };
 
     public static string RecordingsFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "KreatonVideo");
@@ -34,10 +36,23 @@ public sealed class RecordWindow : Window
         {
             if (_list.SelectedItem is not CaptureTarget target) return;
             string folder = Path.Combine(RecordingsFolder, DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss"));
-            Close(new RecordingOptions(target, folder, _rate.SelectedIndex == 1 ? 60 : 30, _system.IsChecked == true, _microphone.IsChecked == true));
+            Close(new RecordingOptions(target, folder, _rate.SelectedIndex == 1 ? 60 : 30, _system.IsChecked == true, _microphone.IsChecked == true,
+                _keys.IsChecked != true ? KeyCapture.None : _which.SelectedIndex == 1 ? KeyCapture.Everything : KeyCapture.Shortcuts));
         };
         var cancel = new Button { Content = "Cancel", IsCancel = true };
         cancel.Click += (_, _) => Close(null);
+
+        var keysNote = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, IsVisible = false };
+        void ShowKeys()
+        {
+            _which.IsVisible = keysNote.IsVisible = _keys.IsChecked == true;
+            bool all = _which.SelectedIndex == 1;
+            keysNote.Foreground = all ? Look.Key : Look.Dim;
+            keysNote.Text = all ? "Everything you type in what you record is saved in a readable file, passwords too."
+                : "Saves keys such as Ctrl+S, Enter and F5 in what you record, but not ordinary typing.";
+        }
+        _keys.IsCheckedChanged += (_, _) => ShowKeys();
+        _which.SelectionChanged += (_, _) => ShowKeys();
 
         Content = new StackPanel
         {
@@ -47,6 +62,8 @@ public sealed class RecordWindow : Window
                 new TextBlock { Text = "Choose a screen or a window", FontWeight = FontWeight.SemiBold },
                 _list,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { _system, _microphone, _rate } },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { _keys, _which } },
+                keysNote,
                 new TextBlock
                 {
                     Text = $"The mouse is recorded separately, so its size and effects can be changed afterwards. Recordings are kept in {RecordingsFolder}.",
@@ -86,7 +103,8 @@ public sealed class RecordingBar : Window
         Content = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(14, 10),
-            Children = { new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Look.Record, VerticalAlignment = VerticalAlignment.Center }, _text, _stop },
+            Children = { new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = Look.Record, VerticalAlignment = VerticalAlignment.Center }, _text,
+                new TextBlock { Text = "Keys are recorded", Foreground = Look.Key, VerticalAlignment = VerticalAlignment.Center, IsVisible = options.Keys != KeyCapture.None }, _stop },
         };
         PointerPressed += (_, e) => BeginMoveDrag(e);
         _timer.Tick += (_, _) => { if (_recorder != null) _text.Text = _recorder.Elapsed.ToString(@"h\:mm\:ss"); };

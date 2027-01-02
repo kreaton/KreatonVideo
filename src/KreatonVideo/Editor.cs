@@ -39,6 +39,13 @@ public sealed class Editor
     /// <summary>All selected clips. The first one is Selected.</summary>
     public IReadOnlyList<Clip> Marked => [.. _marked.Select(Project.Find).OfType<Clip>()];
 
+    /// <summary>Selects these clips and no others.</summary>
+    public void Mark(IEnumerable<Clip> clips)
+    {
+        _marked = [.. clips.Select(c => c.Id)];
+        SelectionChanged?.Invoke();
+    }
+
     /// <summary>Adds a clip to the selected ones, or takes it out again.</summary>
     public void ToggleMark(Clip clip)
     {
@@ -56,30 +63,14 @@ public sealed class Editor
         }
     }
 
-    /// <summary>Lets every selected clip that touches the next one go over into it. False when there are none.</summary>
-    public bool Join(TransitionKind kind)
-    {
-        var joints = Joints;
-        if (joints.Count == 0) return false;
-        Edit(() =>
-        {
-            foreach (var c in joints)
-            {
-                if (!c.TransitionIn.Active) c.TransitionIn.Duration = 1;
-                c.TransitionIn.Kind = c is AudioClip ? TransitionKind.Dissolve : kind;
-            }
-        });
-        return true;
-    }
-
     // ---- Keyframes at the playhead ----
 
     /// <summary>The clip whose keyframes can be changed: the selected one, when it is the only one.</summary>
-    VisualClip? Animatable => Marked is [VisualClip v] ? v : null;
+    Clip? Animatable => Marked is [var c] ? c : null;
 
     public double ClipTime(Clip c) => Math.Clamp(Playhead - c.Start, 0, c.Duration);
     /// <summary>The keyframe at the playhead, which sits on whole frames while keyframes need not.</summary>
-    public double? KeyAtPlayhead(VisualClip c) => c.KeyNear(ClipTime(c), 0.5 / Project.Fps);
+    public double? KeyAtPlayhead(Clip c) => c.KeyNear(ClipTime(c), 0.5 / Project.Fps);
 
     public bool AddKeyframe()
     {

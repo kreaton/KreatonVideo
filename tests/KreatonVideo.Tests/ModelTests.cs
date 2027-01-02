@@ -111,6 +111,51 @@ public class ModelTests
     }
 
     [Fact]
+    public void Ordinary_typing_is_left_out_of_shortcuts()
+    {
+        static string? Short(int key, HeldKeys held = HeldKeys.None) => KeyRecorder.Describe(key, held, KeyCapture.Shortcuts, 0)?.Text;
+        Assert.Equal("Ctrl+S", Short('S', HeldKeys.Ctrl));
+        Assert.Equal("Win+Shift+S", Short('S', HeldKeys.Shift | HeldKeys.Win));
+        Assert.Equal("Ctrl+Space", Short(' ', HeldKeys.Ctrl));
+        Assert.Equal("Enter", Short(0x0D));
+        Assert.Equal("Shift+Tab", Short(0x09, HeldKeys.Shift));
+        Assert.Equal("F5", Short(0x74));
+        Assert.Null(Short('A'));
+        Assert.Null(Short('A', HeldKeys.Shift));
+        Assert.Null(Short(' '));
+        Assert.Null(Short('2', HeldKeys.AltGr));            // @ on many keyboards
+        Assert.Null(Short('Q', HeldKeys.AltGr | HeldKeys.Shift));
+        Assert.Null(Short(0x65));                           // number pad
+        Assert.Null(Short(0x65, HeldKeys.Alt));             // a character by its number
+        Assert.Null(Short(0x10, HeldKeys.Shift));           // Shift itself
+        Assert.Null(Short(0xA2, HeldKeys.Ctrl));
+        Assert.Null(KeyRecorder.Describe('S', HeldKeys.Ctrl, KeyCapture.None, 0));
+        var typed = KeyRecorder.Describe('A', HeldKeys.Shift, KeyCapture.Everything, 3)!;
+        Assert.True(typed.Typed);
+        Assert.Equal(("A", 3.0), (typed.Text.ToUpperInvariant(), typed.T));
+    }
+
+    [Fact]
+    public void Keypresses_are_grouped_removed_and_erased()
+    {
+        var track = new KeyTrack { Presses = [new(1, ["h"], true), new(1.2, ["i"], true), new(1.5, ["Ctrl", "Z"], false), new(1.8, ["Ctrl", "Z"], false), new(9, ["Ctrl", "Z"], false)] };
+        var keys = new KeySettings();
+        Assert.Equal(["hi", "Ctrl+Z ×2", "Ctrl+Z"], track.Groups(keys).Select(g => g.Text));
+        Assert.Equal(["Ctrl+Z"], track.Groups(keys, 5).Select(g => g.Text));
+        keys.Removed.AddRange([1, 1.2, 1.8]);
+        Assert.Equal(["Ctrl+Z", "Ctrl+Z"], track.Groups(keys).Select(g => g.Text));
+        string path = Path.GetTempFileName();
+        try
+        {
+            track.Save(path);
+            KeyTrack.Erase(path, keys);
+            Assert.Equal([1.5, 9], KeyTrack.Load(path).Presses.Select(p => p.T));
+            Assert.DoesNotContain("\"h\"", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Example_in_the_format_document_can_be_opened()
     {
         string root = typeof(ModelTests).Assembly.GetCustomAttributes(false).OfType<System.Reflection.AssemblyMetadataAttribute>().First(a => a.Key == "Root").Value!;
@@ -119,9 +164,9 @@ public class ModelTests
         var p = Project.FromJson(text[from..text.IndexOf("```", from, StringComparison.Ordinal)]);
         Assert.Equal(["video", "shape", "audio"], p.AllClips.Select(c => c switch { VideoClip => "video", ShapeClip => "shape", _ => "audio" }));
         // Every setting there is has to be described
-        var names = new[] { typeof(Project), typeof(Track), typeof(Transition), typeof(Animated), typeof(Keyframe), typeof(CursorSettings), typeof(VideoClip), typeof(ImageClip), typeof(ShapeClip), typeof(AudioClip), typeof(CursorTrack), typeof(CursorSample), typeof(CursorClick), typeof(CursorShape) }
+        var names = new[] { typeof(Project), typeof(Track), typeof(Transition), typeof(Animated), typeof(Keyframe), typeof(CursorSettings), typeof(KeySettings), typeof(KeyTrack), typeof(KeyPress), typeof(VideoClip), typeof(ImageClip), typeof(ShapeClip), typeof(AudioClip), typeof(CursorTrack), typeof(CursorSample), typeof(CursorClick), typeof(CursorShape) }
             .SelectMany(t => t.GetProperties()).Where(x => !x.IsDefined(typeof(System.Text.Json.Serialization.JsonIgnoreAttribute), true) && x.CanWrite).Select(x => x.Name)
-            .Concat(new[] { typeof(ShapeKind), typeof(TransitionKind), typeof(TrackKind), typeof(Easing) }.SelectMany(Enum.GetNames)).Distinct();
+            .Concat(new[] { typeof(ShapeKind), typeof(TransitionKind), typeof(TrackKind), typeof(Easing), typeof(KeyPosition) }.SelectMany(Enum.GetNames)).Distinct();
         Assert.All(names, n => Assert.Contains($"`{n}`", text));
     }
 }

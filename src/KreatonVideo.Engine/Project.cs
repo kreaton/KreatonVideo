@@ -5,6 +5,7 @@ namespace KreatonVideo.Engine;
 
 public enum TrackKind { Visual, Audio }
 public enum TransitionKind { None, Dissolve, SlideLeft, SlideUp, Push, Wipe, Circle, Zoom, FadeBlack, FadeWhite }
+public enum KeyPosition { Bottom, BottomLeft, BottomRight, Top, TopLeft, TopRight }
 public enum ShapeKind { Rectangle, Ellipse, Arrow, Line, Star, Callout, Text, Highlight, Blur, BlockArrow, Emoji }
 
 /// <summary>A video project. Visual tracks are drawn from first to last, so the last one is on top.</summary>
@@ -62,12 +63,30 @@ public sealed class Project
         return track;
     }
 
+    /// <summary>Takes over the clips of another project. Those that share a track there share one here too.</summary>
+    public void Merge(Project parts)
+    {
+        foreach (var part in parts.Tracks.Where(t => t.Clips.Count > 0))
+        {
+            var track = Tracks.Find(t => t.Kind == part.Kind && part.Clips.All(c => t.HasRoom(c.Start, c.End))) ?? AddTrack(part.Kind);
+            foreach (var clip in part.Clips) track.Add(clip);
+        }
+    }
+
     public Track AddTrack(TrackKind kind)
     {
         int n = Tracks.Count(t => t.Kind == kind) + 1;
         var track = new Track { Kind = kind, Name = kind == TrackKind.Visual ? $"Video {n}" : $"Audio {n}" };
         Tracks.Add(track);
         return track;
+    }
+
+    /// <summary>Moves a track to the place of another one. Those in between move up or down by one.</summary>
+    public void MoveTrack(Track track, Track to)
+    {
+        int place = Tracks.IndexOf(to);
+        if (place < 0 || !Tracks.Remove(track)) return;
+        Tracks.Insert(place, track);
     }
 
     /// <summary>Cuts a clip in two and returns the second part.</summary>
@@ -149,42 +168,10 @@ public abstract class Clip
     /// <summary>Makes the clip begin later (or, when negative, earlier) in its own content.</summary>
     public virtual void MoveContent(double seconds) { }
 
-    public Clip Copy()
-    {
-        var copy = JsonSerializer.Deserialize<Clip>(JsonSerializer.Serialize(this))!;
-        copy.Id = Guid.NewGuid();
-        return copy;
-    }
-}
-
-public interface IMediaClip
-{
-    string Path { get; set; }
-    /// <summary>Where in the file the clip begins, in seconds.</summary>
-    double In { get; set; }
-    double SourceDuration { get; set; }
-}
-
-/// <summary>Something that is drawn. Position and size are in project pixels; X and Y are the centre.</summary>
-public abstract class VisualClip : Clip
-{
-    public Animated X { get; set; } = new();
-    public Animated Y { get; set; } = new();
-    public Animated Width { get; set; } = new(100);
-    public Animated Height { get; set; } = new(100);
-    public Animated Rotation { get; set; } = new();
-    public Animated Opacity { get; set; } = new(1);
-    /// <summary>How much of a shape is drawn, from 0 to 1. Text is typed out.</summary>
-    public Animated Draw { get; set; } = new(1);
-
-    [JsonIgnore] public virtual IEnumerable<Animated> Properties => [X, Y, Width, Height, Rotation, Opacity, Draw];
+    /// <summary>Everything that can change over time through keyframes.</summary>
+    [JsonIgnore] public virtual IEnumerable<Animated> Properties => [];
     [JsonIgnore] public IEnumerable<double> KeyTimes =>
         Properties.SelectMany(p => p.Keys).Select(k => Math.Round(k.Time, 3)).Distinct().Order();
-
-    public override void MoveContent(double seconds)
-    {
-        foreach (var p in Properties) p.Shift(-seconds);
-    }
 
     /// <summary>The keyframe closest to a time, when there is one within the distance.</summary>
     public double? KeyNear(double time, double within)
@@ -228,6 +215,40 @@ public abstract class VisualClip : Clip
             p.Keys.Clear();
         }
     }
+
+    public Clip Copy()
+    {
+        var copy = JsonSerializer.Deserialize<Clip>(JsonSerializer.Serialize(this))!;
+        copy.Id = Guid.NewGuid();
+        return copy;
+    }
+}
+
+public interface IMediaClip
+{
+    string Path { get; set; }
+    /// <summary>Where in the file the clip begins, in seconds.</summary>
+    double In { get; set; }
+    double SourceDuration { get; set; }
+}
+
+/// <summary>Something that is drawn. Position and size are in project pixels; X and Y are the centre.</summary>
+public abstract class VisualClip : Clip
+{
+    public Animated X { get; set; } = new();
+    public Animated Y { get; set; } = new();
+    public Animated Width { get; set; } = new(100);
+    public Animated Height { get; set; } = new(100);
+    public Animated Rotation { get; set; } = new();
+    public Animated Opacity { get; set; } = new(1);
+    /// <summary>How much of a shape is drawn, from 0 to 1. Text is typed out.</summary>
+    public Animated Draw { get; set; } = new(1);
+
+    [JsonIgnore] public override IEnumerable<Animated> Properties => [X, Y, Width, Height, Rotation, Opacity, Draw];
+    public override void MoveContent(double seconds)
+    {
+        foreach (var p in Properties) p.Shift(-seconds);
+    }
 }
 
 public sealed class CursorSettings
@@ -241,6 +262,21 @@ public sealed class CursorSettings
     public string Color { get; set; } = "#FFC107";
 }
 
+/// <summary>How recorded keypresses are shown.</summary>
+public sealed class KeySettings
+{
+    public bool Visible { get; set; } = true;
+    public double Scale { get; set; } = 1;
+    public KeyPosition Position { get; set; } = KeyPosition.Bottom;
+    /// <summary>How long a key stays in view.</summary>
+    public double Seconds { get; set; } = 1.5;
+    public string Color { get; set; } = "#26282C";
+    /// <summary>The times of keypresses that are left out.</summary>
+    public List<double> Removed { get; set; } = [];
+
+    public bool IsRemoved(KeyPress press) => Removed.Exists(t => Math.Abs(t - press.T) < 1e-6);
+}
+
 public sealed class VideoClip : VisualClip, IMediaClip
 {
     public string Path { get; set; } = "";
@@ -249,6 +285,9 @@ public sealed class VideoClip : VisualClip, IMediaClip
     /// <summary>The recorded mouse, for screen recordings made with this app.</summary>
     public string? CursorPath { get; set; }
     public CursorSettings Cursor { get; set; } = new();
+    /// <summary>The recorded keypresses, for screen recordings that have them.</summary>
+    public string? KeysPath { get; set; }
+    public KeySettings Keys { get; set; } = new();
 
     [JsonIgnore] public override double MaxDuration => SourceDuration - In;
     [JsonIgnore] public override double MaxExtendLeft => In;
@@ -352,11 +391,19 @@ public sealed class AudioClip : Clip, IMediaClip
     public string Path { get; set; } = "";
     public double In { get; set; }
     public double SourceDuration { get; set; }
-    public double Volume { get; set; } = 1;
+    /// <summary>The volume over time. In the file it is a plain number with a list of keyframes beside it, which older programs skip.</summary>
+    [JsonIgnore] public Animated Level { get; } = new(1);
+    public double Volume { get => Level.Value; set => Level.Value = value; }
+    public List<Keyframe> VolumeKeys { get => Level.Keys; set => Level.Keys = value; }
     public double FadeIn { get; set; }
     public double FadeOut { get; set; }
 
     [JsonIgnore] public override double MaxDuration => SourceDuration - In;
     [JsonIgnore] public override double MaxExtendLeft => In;
-    public override void MoveContent(double seconds) => In = Math.Max(0, In + seconds);
+    [JsonIgnore] public override IEnumerable<Animated> Properties => [Level];
+    public override void MoveContent(double seconds)
+    {
+        Level.Shift(-seconds);
+        In = Math.Max(0, In + seconds);
+    }
 }

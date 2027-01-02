@@ -30,9 +30,9 @@ public sealed class MainWindow : Window
 
     public Editor Editor => _editor;
 
-    public MainWindow() : this(null) { }
+    public MainWindow() : this([]) { }
 
-    public MainWindow(string? file)
+    public MainWindow(string[] files)
     {
         Title = "Kreaton Video";
         (Width, Height, MinWidth, MinHeight) = (1360, 860, 1000, 560);
@@ -66,14 +66,8 @@ public sealed class MainWindow : Window
         ], HeaderBar.Tool(Icons.Picture(Icons.Info), null, "About", "About Kreaton Video (F1)", About));
         static Control Gap() => new Border { Width = 1, Height = 20, Background = Look.Line, Margin = new Thickness(6, 0) };
 
-        var objects = new StackPanel();
-        static Button Wide(Button b)
-        {
-            b.HorizontalAlignment = HorizontalAlignment.Stretch;
-            b.HorizontalContentAlignment = HorizontalAlignment.Left;
-            (b.Padding, b.Margin) = (new Thickness(10, 4), new Thickness(2, 1));
-            return b;
-        }
+        // Goes on in a second column when there is no room for all of them below each other
+        var objects = new WrapPanel { Orientation = Orientation.Vertical };
         foreach (var kind in new[] { ShapeKind.Rectangle, ShapeKind.Ellipse, ShapeKind.Line, ShapeKind.Arrow, ShapeKind.BlockArrow, ShapeKind.Star,
                      ShapeKind.Callout, ShapeKind.Text, ShapeKind.Emoji, ShapeKind.Highlight, ShapeKind.Blur })
         {
@@ -85,15 +79,14 @@ public sealed class MainWindow : Window
                 ShapeKind.Ellipse or ShapeKind.Arrow => $"an {kind.ToString().ToLowerInvariant()}", _ => $"a {kind.ToString().ToLowerInvariant()}",
             };
             string name = kind switch { ShapeKind.BlockArrow => "Block arrow", ShapeKind.Emoji => "Emoticon", _ => kind.ToString() };
-            objects.Children.Add(Wide(Icons.Button(Icons.Of(kind), name, $"Add {what} at the playhead", () => { if (kind == ShapeKind.Emoji) PickEmoji(); else AddShape(kind); })));
+            objects.Children.Add(HeaderBar.Tool(Icons.Picture(Icons.Of(kind), size: 20), null, name, $"{name}: add {what} at the playhead", () => { if (kind == ShapeKind.Emoji) PickEmoji(); else AddShape(kind); }));
         }
-        const string between = " between two selected clips. Click one clip and Ctrl+click the next one first";
-        var transitions = new StackPanel { Children = {
-            Wide(Icons.Button(Icons.CrossFade, "Cross fade", "Cross fade" + between, () => Join(TransitionKind.Dissolve, "Cross fade"))),
-            Wide(Icons.Button(Icons.Plate, "Through black", "Fade through black" + between, () => Join(TransitionKind.FadeBlack, "Fade through black"), Brushes.Black)),
-            Wide(Icons.Button(Icons.Plate, "Through white", "Fade through white" + between, () => Join(TransitionKind.FadeWhite, "Fade through white"), Brushes.White)) } };
-        var leftPanel = new ScrollViewer { Background = Look.Panel, Content = new StackPanel { Margin = new Thickness(6), Children = {
-            GroupHeader("Objects", objects), objects, GroupHeader("Transitions", transitions), transitions } } };
+        var leftPanel = new DockPanel { Background = Look.Panel };
+        var arrow = new TextBlock { Text = "‹", Foreground = Look.Dim };
+        var fold = HeaderBar.Tool(arrow, null, "Objects", "Show or hide the objects", () => arrow.Text = (objects.IsVisible = !objects.IsVisible) ? "‹" : "›");
+        (fold.Padding, fold.HorizontalAlignment) = (new Thickness(5, 1), HorizontalAlignment.Stretch);
+        DockPanel.SetDock(fold, Dock.Top);
+        leftPanel.Children.AddRange([fold, objects]);
 
         var zoom = new Slider { Width = 130, Maximum = 1, Value = _timeline.Zoom, Focusable = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, -12) };
         ToolTip.SetTip(zoom, "Zoom the tracks (Ctrl+wheel)");
@@ -118,19 +111,27 @@ public sealed class MainWindow : Window
         transport.Children.Add(left);
         transport.Children.Add(_status);
 
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,4,260"), ColumnDefinitions = new ColumnDefinitions("152,*,300") };
-        void Put(Control c, int row, int column = 0, int span = 1)
+        static GridSplitter Splitter(GridResizeDirection direction) => new() { Background = Look.Line, ResizeDirection = direction, ResizeBehavior = GridResizeBehavior.PreviousAndNext, Focusable = false };
+        static void Put(Grid grid, Control c, int row, int column)
         {
-            Grid.SetRow(c, row); Grid.SetColumn(c, column); Grid.SetColumnSpan(c, span);
+            Grid.SetRow(c, row); Grid.SetColumn(c, column);
             grid.Children.Add(c);
         }
-        Put(header, 0, 0, 3);
-        Put(leftPanel, 1);
-        Put(_preview, 1, 1);
-        Put(new PropertiesPanel(_editor), 1, 2);
-        Put(transport, 2, 0, 3);
-        Put(new GridSplitter { Background = Look.Line, ResizeDirection = GridResizeDirection.Rows }, 3, 0, 3);
-        Put(new TimelineView(_timeline), 4, 0, 3);
+        var top = new Grid { ColumnDefinitions = [new(GridLength.Auto), new(GridLength.Star) { MinWidth = 300 }, new(5, GridUnitType.Pixel), new(300, GridUnitType.Pixel) { MinWidth = 240, MaxWidth = 620 }] };
+        Put(top, leftPanel, 0, 0);
+        Put(top, _preview, 0, 1);
+        Put(top, Splitter(GridResizeDirection.Columns), 0, 2);
+        Put(top, new PropertiesPanel(_editor), 0, 3);
+
+        DockPanel.SetDock(transport, Dock.Top);
+        var tracks = new DockPanel { Children = { transport, new TimelineView(_timeline) } };
+
+        // The two parts keep their shares when the window changes size
+        var grid = new Grid { RowDefinitions = [new(GridLength.Auto), new(1.55, GridUnitType.Star) { MinHeight = 160 }, new(5, GridUnitType.Pixel), new(1, GridUnitType.Star) { MinHeight = 130 }] };
+        Put(grid, header, 0, 0);
+        Put(grid, top, 1, 0);
+        Put(grid, Splitter(GridResizeDirection.Rows), 2, 0);
+        Put(grid, tracks, 3, 0);
         Content = grid;
 
         _renderer.Ready += _preview.SetPicture;
@@ -150,14 +151,15 @@ public sealed class MainWindow : Window
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DropEvent, (_, e) =>
         {
-            foreach (var item in e.DataTransfer.TryGetFiles() ?? [])
-                if (item.TryGetLocalPath() is { } path) ImportFile(path);
+            // Read here, as the files are gone once the drop is over
+            var paths = (e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+            _ = OpenOrImport(paths);
         });
         AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
         Closing += OnClosing;
         Closed += (_, _) => { _clock.Stop(); _player.Dispose(); _renderer.Dispose(); };
         UpdateState();
-        if (file != null) Opened += (_, _) => { if (file.EndsWith(".kvproj", StringComparison.OrdinalIgnoreCase)) OpenFile(file); else ImportFile(file); };
+        if (files.Length > 0) Opened += (_, _) => _ = OpenOrImport(files);
     }
 
     Menu BuildMenu()
@@ -172,7 +174,7 @@ public sealed class MainWindow : Window
             return item;
         }
         MenuItem Top(string text, params Control[] items) => new() { Header = text, ItemsSource = items };
-        bool animated() => _editor.Marked is [VisualClip];
+        bool animated() => _editor.Marked is [_];
         void Page(string url) => _ = Launcher.LaunchUriAsync(new Uri(url));
         return new Menu { ItemsSource = new[]
         {
@@ -186,8 +188,8 @@ public sealed class MainWindow : Window
                 Item("_Split at the playhead", Split, On(Key.S)), Item("_Delete", () => Delete(false), On(Key.Delete), () => _editor.Selected != null),
                 Item("Delete and _close the gap", () => Delete(true), On(Key.Delete, shift), () => _editor.Selected != null), new Separator(),
                 Item("Add _keyframe", () => _editor.AddKeyframe(), On(Key.K), animated),
-                Item("Re_move keyframe", () => _editor.RemoveKeyframe(), On(Key.K, shift), () => _editor.Marked is [VisualClip v] && _editor.KeyAtPlayhead(v) != null),
-                Item("Remove _all keyframes", () => _editor.ClearKeyframes(), On(Key.K, ctrl | shift), () => _editor.Marked is [VisualClip v] && v.KeyTimes.Any())),
+                Item("Re_move keyframe", () => _editor.RemoveKeyframe(), On(Key.K, shift), () => _editor.Marked is [var v] && _editor.KeyAtPlayhead(v) != null),
+                Item("Remove _all keyframes", () => _editor.ClearKeyframes(), On(Key.K, ctrl | shift), () => _editor.Marked is [var v] && v.KeyTimes.Any())),
             Top("_Play",
                 Item("_Play or pause", TogglePlay, On(Key.Space)), new Separator(),
                 Item("Go to the _start", GoToStart, On(Key.Home)), Item("Go to the _end", GoToEnd, On(Key.End)),
@@ -202,24 +204,6 @@ public sealed class MainWindow : Window
     {
         if (OwnedWindows.OfType<AboutWindow>().Any()) return;
         await new AboutWindow(this).ShowDialog(this);
-    }
-
-    /// <summary>The name of a group, which folds it in and out.</summary>
-    static Button GroupHeader(string name, Control group)
-    {
-        var b = new Button
-        {
-            Content = "▾  " + name, Focusable = false, Background = Brushes.Transparent, Foreground = Look.Dim, FontSize = 12, Padding = new Thickness(6, 4),
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
-        };
-        Avalonia.Automation.AutomationProperties.SetName(b, name);
-        ToolTip.SetTip(b, "Show or hide this group");
-        b.Click += (_, _) =>
-        {
-            group.IsVisible = !group.IsVisible;
-            b.Content = (group.IsVisible ? "▾  " : "▸  ") + name;
-        };
-        return b;
     }
 
     static Button Tool(string text, string tip, Action action)
@@ -321,13 +305,6 @@ public sealed class MainWindow : Window
 
     // ---- Editing ----
 
-    void Join(TransitionKind kind, string name)
-    {
-        if (_editor.Join(kind)) Say($"{name} added");
-        else if (_editor.Marked.Count < 2) Say("Select two clips first: click one, then Ctrl+click the next one.", true);
-        else Say("The two clips have to touch, on the same track. Drag them together first.", true);
-    }
-
     EmojiWindow? _emoji;
 
     void PickEmoji()
@@ -416,18 +393,32 @@ public sealed class MainWindow : Window
 
     // ---- Files ----
 
-    void ImportFile(string path)
+    /// <summary>Opens what was dropped on the window or given at the start: a project, and any number of other files to add to it.</summary>
+    async Task OpenOrImport(IReadOnlyList<string> paths)
     {
-        try
+        var projects = paths.Where(p => p.EndsWith(".kvproj", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (projects.Count > 1) { Say("Only one project can be open at a time.", true); return; }
+        if (projects.Count == 1 && (!await MayDiscard() || !OpenFile(projects[0]))) return;
+        ImportFiles([.. paths.Except(projects)]);
+    }
+
+    /// <summary>Adds files one after another from the playhead on, as one step to undo.</summary>
+    void ImportFiles(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        var problems = new List<string>();
+        var (parts, clips) = Importer.ReadFiles(_editor.Project, paths, _editor.Playhead, (path, e) => problems.Add($"{Path.GetFileName(path)} could not be added: {e.Message}"));
+        if (clips.Count > 0)
         {
             bool first = !_editor.Project.AllClips.Any();
-            Clip? clip = null;
-            _editor.Edit(() => clip = Importer.AddFile(_editor.Project, path, _editor.Playhead));
-            _editor.Selected = clip;
+            _editor.Edit(() => _editor.Project.Merge(parts));
+            // With the pictures selected, a transition for all of them is one click away
+            var seen = clips.Where(c => c is VisualClip).ToList();
+            _editor.Mark(seen.Count > 0 ? seen : clips);
             if (first) _timeline.Fit();
-            Say($"Added {Path.GetFileName(path)}");
         }
-        catch (Exception e) { Say($"{Path.GetFileName(path)} could not be added: {e.Message}", true); }
+        string added = clips.Count switch { 0 => "", 1 => $"Added {clips[0].Name}. ", _ => $"Added {clips.Count} files. " };
+        Say((added + string.Join(" ", problems)).Trim(), problems.Count > 0);
     }
 
     async void Import()
@@ -437,7 +428,7 @@ public sealed class MainWindow : Window
             Title = "Add video, sound or pictures", AllowMultiple = true,
             FileTypeFilter = [new FilePickerFileType("Video, sound and pictures") { Patterns = Importer.Patterns }, FilePickerFileTypes.All],
         });
-        foreach (var f in files) if (f.TryGetLocalPath() is { } path) ImportFile(path);
+        ImportFiles([.. files.Select(f => f.TryGetLocalPath()).OfType<string>()]);
     }
 
     async void New()
@@ -457,7 +448,7 @@ public sealed class MainWindow : Window
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path) OpenFile(path);
     }
 
-    void OpenFile(string path)
+    bool OpenFile(string path)
     {
         try
         {
@@ -468,8 +459,9 @@ public sealed class MainWindow : Window
             var missing = _editor.Project.AllClips.Select(c => c is ImageClip i ? i.Path : (c as IMediaClip)?.Path)
                 .Where(p => p != null && !File.Exists(p)).Distinct().Select(p => Path.GetFileName(p!)).ToList();
             Say(missing.Count == 0 ? "" : "Files not found: " + string.Join(", ", missing), missing.Count > 0);
+            return true;
         }
-        catch (Exception e) { Say($"The project could not be opened: {e.Message}", true); }
+        catch (Exception e) { Say($"The project could not be opened: {e.Message}", true); return false; }
     }
 
     async Task<bool> Save(bool asNew)

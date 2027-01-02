@@ -14,6 +14,7 @@ static unsafe partial class Native
     public struct BITMAPINFOHEADER { public int Size, Width, Height; public short Planes, BitCount; public int Compression, SizeImage, XPels, YPels, ClrUsed, ClrImportant; }
     [StructLayout(LayoutKind.Sequential)] public struct MSG { public nint Hwnd; public uint Message; public nint W, L; public uint Time; public POINT Point; public uint Private; }
     [StructLayout(LayoutKind.Sequential)] public struct MSLLHOOKSTRUCT { public POINT Point; public uint Data, Flags, Time; public nint Extra; }
+    [StructLayout(LayoutKind.Sequential)] public struct KBDLLHOOKSTRUCT { public int Key, Scan, Flags, Time; public nint Extra; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct MONITORINFOEX { public int Size; public RECT Monitor, Work; public uint Flags; public fixed char Device[32]; }
 
@@ -36,6 +37,13 @@ static unsafe partial class Native
 
     [DllImport("user32", SetLastError = true)] public static extern nint SetWindowsHookExW(int id, HookProc proc, nint module, uint thread);
     [DllImport("user32")] public static extern int UnhookWindowsHookEx(nint hook);
+    [DllImport("user32")] public static extern short GetAsyncKeyState(int key);
+    [DllImport("user32")] public static extern short GetKeyState(int key);
+    [DllImport("user32")] public static extern nint GetForegroundWindow();
+    [DllImport("user32")] public static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32")] public static extern nint GetKeyboardLayout(uint thread);
+    [DllImport("user32")] public static extern uint MapVirtualKeyExW(uint code, uint kind, nint layout);
+    [DllImport("user32")] public static extern int ToUnicodeEx(uint key, uint scan, byte* state, char* text, int size, uint flags, nint layout);
     [DllImport("user32")] public static extern nint CallNextHookEx(nint hook, int code, nint w, nint l);
     [DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern nint GetModuleHandleW(string? name);
     [DllImport("user32")] public static extern int PeekMessageW(out MSG msg, nint hwnd, uint min, uint max, uint remove);

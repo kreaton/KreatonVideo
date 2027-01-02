@@ -31,18 +31,20 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 
 - **Records** a screen or a window, with the computer's sound and the microphone as separate tracks
 - **Draws the mouse pointer afterwards**: change its size and colour, smooth its movement, highlight it and show rings where you click, all after recording
+- **Shows keypresses**, if you ask it to record them: choose their place, size and colour afterwards, and remove the ones you don't want
 - **Objects**: rectangle, ellipse, line, arrow, block arrow, star, callout, text, emoticon, highlight and blur. Lines and arrows can be bent into curves
 - **Animation**: ready-made ones such as pop in, slide in and draw on, or your own keyframes for position, size, rotation, opacity and more
 - **Transitions**: cross fade, fade through black or white, slide, push, wipe, circle and zoom
-- **As many video and audio tracks as you need**, with trimming, splitting, volume, fades and cross fades
+- **As many video and audio tracks as you need**, with trimming, splitting, fades and cross fades. Rename a track, drag it to another place, and hide or mute it
+- **Volume that changes along the way**: set keyframes on a sound and drag them up, down and sideways
 - Exports MP4 (H.264 and AAC) in the picture size and frame rate of the project
 
 ## Getting started
 
-1. Click **Record** to record the screen, or **Import** to add video, sound or pictures. You can also drop files on the window.
-2. Click an object on the left. It is placed at the playhead, on a track of its own above the video.
+1. Click **Record** to record the screen, or **Import** to add video, sound or pictures. You can choose or drop several files at once: they are placed one after another in the order of their names, with sound files on a track below.
+2. Click an icon on the left to add an object; hold the mouse over it to see what it is. It is placed at the playhead, on a track of its own above the video.
 3. Move and resize it in the picture, and set its colours and animation on the right.
-4. For a transition, click one clip, Ctrl+click the next one on the same track, and pick a transition on the left.
+4. For a transition, click one clip, Ctrl+click the next one on the same track, and pick a transition on the right.
 5. Click **Export MP4**.
 
 ## Keyboard shortcuts
@@ -57,13 +59,18 @@ The [illustrated install guide](https://kreaton.github.io/WindowsApps/#install) 
 | Page Up, Page Down | Previous, next clip |
 | Home, End | Start, end |
 | Ctrl+click | Select several clips |
+| Double-click a track's name | Rename it |
+| Drag a track's name | Move it up or down |
 | Ctrl+wheel | Zoom the tracks |
+| Shift+wheel | Pan the tracks |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+N, Ctrl+O, Ctrl+S | New, open, save |
 
 ## Good to know
 
-- A recording is a folder in `Videos\KreatonVideo` with the picture, the mouse and each sound as files of their own.
+- A recording is a folder in `Videos\KreatonVideo` with the picture, the mouse, the keypresses and each sound as files of their own.
+- Keypresses are only recorded when you tick **Keypresses**. It saves shortcuts and special keys such as Ctrl+S and Enter. Ordinary typing is only saved if you choose **Everything that is typed**, and then passwords are in the file too. Only keys pressed in the recorded window, or on the recorded screen, are saved.
+- Keys pressed in programs that run as administrator can't be recorded.
 - Projects (`.kvproj`) refer to the files they use and don't contain them, so don't move or delete those files. [PROJECT-FORMAT.md](docs/PROJECT-FORMAT.md) describes the format.
 - Video and sound are decoded by Windows, so the app opens the formats that Windows itself can play.
 - A video and its sound are separate clips. Select both when you want to split or delete them together.

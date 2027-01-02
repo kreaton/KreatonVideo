@@ -198,6 +198,7 @@ public sealed class MediaLibrary : IFrameSource, IDisposable
     readonly Dictionary<Guid, Slot> _slots = [];
     readonly Dictionary<string, SKImage?> _images = [];
     readonly Dictionary<string, CursorTrack?> _cursors = [];
+    readonly Dictionary<string, KeyTrack?> _keys = [];
     long _pass;
 
     /// <summary>Files that could not be read, with the reason.</summary>
@@ -281,6 +282,14 @@ public sealed class MediaLibrary : IFrameSource, IDisposable
         try { cursor = CursorTrack.Load(path); }
         catch (Exception e) { lock (Errors) Errors[path] = e.Message; }
         return _cursors[path] = cursor;
+    }
+
+    public KeyTrack? Keys(string path)
+    {
+        if (_keys.TryGetValue(path, out var keys)) return keys;
+        try { keys = KeyTrack.Load(path); }
+        catch (Exception e) { lock (Errors) Errors[path] = e.Message; }
+        return _keys[path] = keys;
     }
 
     public void Dispose()

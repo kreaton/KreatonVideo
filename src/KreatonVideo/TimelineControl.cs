@@ -23,9 +23,11 @@ public sealed class TimelineControl : Control
     Clip? _clip;
     double _grabTime, _key, _start, _end;
     bool _moved;
+    Track? _track;                              // the one that is being moved
+    double _grabY, _level;
     readonly HashSet<string> _waiting = [];
 
-    enum Mode { None, Seek, Move, TrimLeft, TrimRight, Key, Pan }
+    enum Mode { None, Seek, Move, TrimLeft, TrimRight, Key, Track }
 
     public TimelineControl(Editor editor)
     {
@@ -45,7 +47,14 @@ public sealed class TimelineControl : Control
     double ToTime(double x) => (x - Header) / _scale + _scrollX;
     double RowY(int row) => Ruler + row * RowHeight - _scrollY;
     int RowAt(double y) => (int)Math.Floor((y - Ruler + _scrollY) / RowHeight);
-    static double KeyY(double rowY) => rowY + RowHeight - 11;
+    /// <summary>The height of a keyframe. Those of a sound sit on the line that shows its volume.</summary>
+    static double KeyY(Clip clip, double key, double rowY) => clip is AudioClip a ? LevelY(a.Level.At(key), rowY) : rowY + RowHeight - 11;
+    const double LevelLow = RowHeight - 8, LevelHigh = 8, MaxLevel = 2;
+    static double LevelY(double level, double rowY) => rowY + LevelLow - Math.Clamp(level / MaxLevel, 0, 1) * (LevelLow - LevelHigh);
+
+    /// <summary>Where a track is now, for the field its name is typed in. Null when it is gone.</summary>
+    internal double? RowTop(Track track) => Rows.IndexOf(track) is >= 0 and var row ? RowY(row) : null;
+    internal event Action<Track>? RenameAsked;
 
     /// <summary>Another part of the tracks is shown, or there is more or less of them.</summary>
     public event Action? ViewChanged;
@@ -59,8 +68,8 @@ public sealed class TimelineControl : Control
 
     public double VisibleSeconds => Math.Max(1, Bounds.Width - Header) / _scale;
     public double VisibleHeight => Math.Max(1, Bounds.Height - Ruler);
-    /// <summary>A little past the end of the project, or as far as it has been scrolled.</summary>
-    public double MaxScrollX => Math.Max(_scrollX, _editor.Project.Duration + 40 / _scale - VisibleSeconds);
+    /// <summary>Far enough to have the end of the project in the middle, or as far as it has been scrolled.</summary>
+    public double MaxScrollX => Math.Max(_scrollX, _editor.Project.Duration - Math.Min(VisibleSeconds, _editor.Project.Duration) / 2);
     public double MaxScrollY => Math.Max(0, Rows.Count * RowHeight - VisibleHeight);
     public double ScrollX { get => _scrollX; set { _scrollX = Math.Max(0, value); Moved(); } }
     public double ScrollY { get => _scrollY; set { _scrollY = value; Moved(); } }
@@ -115,10 +124,7 @@ public sealed class TimelineControl : Control
                 using (ctx.PushClip(new Rect(Header, y, Math.Max(0, size.Width - Header), RowHeight)))
                 using (ctx.PushOpacity(rows[i].Off ? 0.35 : 1))
                     foreach (var clip in rows[i].Clips) DrawClip(ctx, clip, y);
-                ctx.FillRectangle(Look.Panel, new Rect(0, y + 1, Header - 2, RowHeight - 2));
-                ctx.DrawText(Label(rows[i].Name, 12, Look.Text), new Point(10, y + 6));
-                string state = rows[i].Kind == TrackKind.Visual ? rows[i].Off ? "hidden" : "visible" : rows[i].Off ? "muted" : "on";
-                ctx.DrawText(Label(state, 11, rows[i].Off ? Look.Record : Look.Dim), new Point(10, y + 24));
+                DrawHeader(ctx, rows[i], y);
             }
         }
         if (rows.Count == 0)
@@ -133,6 +139,25 @@ public sealed class TimelineControl : Control
         }
         ctx.DrawLine(line, new(Header - 1, 0), new(Header - 1, size.Height));
     }
+
+    static readonly Geometry Eye = Geometry.Parse(Icons.Eye), EyeOff = Geometry.Parse(Icons.EyeOff), Sound = Geometry.Parse(Icons.Sound), SoundOff = Geometry.Parse(Icons.SoundOff);
+
+    void DrawHeader(DrawingContext ctx, Track track, double y)
+    {
+        ctx.FillRectangle(track == _track && _moved ? Look.Line : Look.Panel, new Rect(0, y + 1, Header - 2, RowHeight - 2));
+        for (int i = 0; i < 6; i++) ctx.DrawEllipse(Look.Dim, null, new Point(7 + i % 2 * 4, y + RowHeight / 2 - 5 + i / 2 * 5), 1, 1);
+        var name = Label(track.Name, 12, track.Off ? Look.Dim : Look.Text);
+        (name.MaxTextWidth, name.MaxLineCount, name.Trimming) = (SwitchX - NameX - 4, 1, TextTrimming.CharacterEllipsis);
+        ctx.DrawText(name, new Point(NameX, y + (RowHeight - name.Height) / 2));
+        var icon = track.Kind == TrackKind.Visual ? track.Off ? EyeOff : Eye : track.Off ? SoundOff : Sound;
+        using (ctx.PushTransform(Matrix.CreateScale(0.7, 0.7) * Matrix.CreateTranslation(SwitchX + 5, y + RowHeight / 2 - 8.4)))
+            ctx.DrawGeometry(null, new Pen(track.Off ? Look.Record : Look.Text, 2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), icon);
+    }
+
+    // From left to right: dots to drag by, the name, and the eye or loudspeaker
+    internal const double NameX = 18, SwitchX = 98;
+
+    static string SwitchName(Track t) => t.Kind == TrackKind.Visual ? t.Off ? "Show" : "Hide" : t.Off ? "Unmute" : "Mute";
 
     void DrawRuler(DrawingContext ctx, Size size, Pen line)
     {
@@ -174,9 +199,24 @@ public sealed class TimelineControl : Control
             string name = clip is ShapeClip { Text.Length: > 0 } s ? s.Text.ReplaceLineEndings(" ") : clip.Name;
             // Stays readable while a long clip is scrolled
             ctx.DrawText(Label(name, 12, Look.Text), new Point(Math.Max(x, Header) + 7, rect.Y + 3));
-            if (clip is VisualClip visual)
-                foreach (double t in visual.KeyTimes) DrawKey(ctx, x + t * _scale, KeyY(y), selected);
+            if (clip is AudioClip sound && (selected || sound.Level.IsAnimated)) DrawLevel(ctx, sound, x, y);
+            foreach (double t in clip.KeyTimes) DrawKey(ctx, x + t * _scale, KeyY(clip, t, y), selected);
         }
+    }
+
+    void DrawLevel(DrawingContext ctx, AudioClip clip, double x, double y)
+    {
+        double from = Math.Max(x, Header), to = Math.Min(x + clip.Duration * _scale, Bounds.Width);
+        var line = new StreamGeometry();
+        using (var c = line.Open())
+        {
+            Point At(double px) => new(px, LevelY(clip.Level.At((px - x) / _scale), y));
+            c.BeginFigure(At(from), false);
+            if (clip.Level.IsAnimated) for (double px = from + 2; px < to; px += 2) c.LineTo(At(px));
+            c.LineTo(At(Math.Max(from, to)));
+            c.EndFigure(false);
+        }
+        ctx.DrawGeometry(null, new Pen(Look.Key, 1.2), line);
     }
 
     static void DrawKey(DrawingContext ctx, double x, double y, bool strong)
@@ -208,7 +248,7 @@ public sealed class TimelineControl : Control
             int a = (int)(t * AudioData.PeaksPerSecond), b = Math.Max(a + 1, (int)((t + 2 / _scale) * AudioData.PeaksPerSecond));
             float peak = 0;
             for (int i = Math.Max(0, a); i < b && i < data.Peaks.Length; i++) peak = Math.Max(peak, data.Peaks[i]);
-            double h = Math.Max(0.5, Math.Min(1, peak * clip.Volume) * half);
+            double h = Math.Max(0.5, Math.Min(1, peak * clip.Level.At(t - clip.In)) * half);
             ctx.DrawLine(pen, new(x, middle - h), new(x, middle + h));
         }
     }
@@ -227,9 +267,9 @@ public sealed class TimelineControl : Control
         foreach (var c in rows[row].Clips.OrderBy(c => c != _editor.Selected))
         {
             if (t < c.Start || t > c.End) continue;
-            if (c is VisualClip v && c == _editor.Selected && Math.Abs(p.Y - KeyY(RowY(row))) < 7)
-                foreach (double k in v.KeyTimes)
-                    if (Math.Abs(ToX(c.Start + k) - p.X) < 6) return (Mode.Key, c, k);
+            if (c == _editor.Selected)
+                foreach (double k in c.KeyTimes)
+                    if (Math.Abs(ToX(c.Start + k) - p.X) < 6 && Math.Abs(p.Y - KeyY(c, k, RowY(row))) < 7) return (Mode.Key, c, k);
             if (c.Duration * _scale > 24)
             {
                 if (t - c.Start < edge) return (Mode.TrimLeft, c, 0);
@@ -252,7 +292,16 @@ public sealed class TimelineControl : Control
             int row = RowAt(p.Y);
             if (row >= rows.Count) return;
             if (buttons.IsRightButtonPressed) TrackMenu(rows[row]);
-            else if (buttons.IsLeftButtonPressed) _editor.Edit(() => rows[row].Off = !rows[row].Off);
+            else if (!buttons.IsLeftButtonPressed) return;
+            else if (p.X >= SwitchX) Switch(rows[row]);
+            else if (e.ClickCount == 2) RenameAsked?.Invoke(rows[row]);
+            else
+            {
+                (_mode, _track, _moved) = (Mode.Track, rows[row], false);
+                _editor.Begin();
+                e.Pointer.Capture(this);
+            }
+            e.Handled = true;
             return;
         }
         if (!buttons.IsLeftButtonPressed) return;
@@ -263,7 +312,8 @@ public sealed class TimelineControl : Control
             (_mode, _clip) = (Mode.None, null);
             return;
         }
-        _grabTime = ToTime(p.X);
+        (_grabTime, _grabY) = (ToTime(p.X), p.Y);
+        if (_mode == Mode.Key && _clip is AudioClip sound) _level = sound.Level.At(_key);
         _moved = false;
         if (_clip != null)
         {
@@ -279,14 +329,42 @@ public sealed class TimelineControl : Control
         e.Pointer.Capture(this);
     }
 
+    internal void Rename(Track track, string name) => _editor.Edit(() => track.Name = name);
+    void Switch(Track track) => _editor.Edit(() => track.Off = !track.Off);
+
+    /// <summary>The track that is dragged takes the place of the one below the mouse, among those of its kind.</summary>
+    void MoveTrack(double y)
+    {
+        var rows = Rows;
+        int from = _track == null ? -1 : rows.IndexOf(_track);
+        if (from < 0) return;
+        int to = Math.Clamp(RowAt(Math.Clamp(y, Ruler, Math.Max(Ruler, Bounds.Height - 1))), rows.FindIndex(t => t.Kind == _track!.Kind), rows.FindLastIndex(t => t.Kind == _track!.Kind));
+        if (to == from) return;
+        _moved = true;
+        _editor.Project.MoveTrack(_track!, rows[to]);
+        _editor.Touch();
+        // Goes along when it is dragged past the tracks in view
+        if (RowY(to) < Ruler) ScrollY -= Ruler - RowY(to);
+        else if (RowY(to) + RowHeight > Bounds.Height) ScrollY += RowY(to) + RowHeight - Bounds.Height;
+    }
+
     void Seek(double x) => _editor.Playhead = Math.Round(Math.Max(0, ToTime(x)) * _editor.Project.Fps) / _editor.Project.Fps;
 
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
         var p = e.GetPosition(this);
+        if (_mode == Mode.Track) { MoveTrack(p.Y); return; }
         if (_mode == Mode.None)
         {
+            var over = p.X < Header && p.Y >= Ruler && RowAt(p.Y) is var at && at < Rows.Count ? Rows[at] : null;
+            string? tip = over == null ? null : p.X >= SwitchX ? $"{SwitchName(over)} this track" : $"{over.Name}: drag to move the track, double-click to rename it";
+            if (!Equals(ToolTip.GetTip(this), tip)) ToolTip.SetTip(this, tip);
+            if (over != null)
+            {
+                Cursor = new Cursor(p.X >= SwitchX ? StandardCursorType.Hand : p.X < NameX ? StandardCursorType.SizeNorthSouth : StandardCursorType.Arrow);
+                return;
+            }
             Cursor = new Cursor(Hit(p).Mode switch
             {
                 Mode.TrimLeft or Mode.TrimRight => StandardCursorType.SizeWestEast,
@@ -298,7 +376,7 @@ public sealed class TimelineControl : Control
         if (_mode == Mode.Seek) { Seek(p.X); return; }
         if (_clip is not { } clip || _editor.Project.TrackOf(clip) is not { } track) return;
         double delta = ToTime(p.X) - _grabTime;
-        if (!_moved && Math.Abs(delta * _scale) < 4 && (_mode != Mode.Move || Rows.IndexOf(track) == RowAt(p.Y))) return;
+        if (!_moved && Math.Abs(delta * _scale) < 4 && (_mode != Mode.Key || clip is not AudioClip || Math.Abs(p.Y - _grabY) < 4) && (_mode != Mode.Move || Rows.IndexOf(track) == RowAt(p.Y))) return;
         _moved = true;
 
         switch (_mode)
@@ -319,12 +397,15 @@ public sealed class TimelineControl : Control
                 clip.Duration = end - clip.Start;
                 break;
             }
-            case Mode.Key when clip is VisualClip v:
+            case Mode.Key:
             {
+                // Sideways changes only the time, until the mouse goes up or down as well
+                if (clip is AudioClip sound && (Math.Abs(p.Y - _grabY) >= 4 || sound.Level.At(_key) != _level))
+                    sound.Level.SetKey(_key, Math.Round(Math.Clamp(_level + (_grabY - p.Y) / (LevelLow - LevelHigh) * MaxLevel, 0, MaxLevel), 2));
                 double to = Math.Round(Math.Clamp(ToTime(p.X) - clip.Start, 0, clip.Duration), 3);
                 // Not onto another one, which would swallow it
-                if (v.KeyTimes.Any(k => Math.Abs(k - _key) > 0.002 && Math.Abs(k - to) < 0.02)) return;
-                v.MoveKeyframe(_key, to);
+                if (clip.KeyTimes.Any(k => Math.Abs(k - _key) > 0.002 && Math.Abs(k - to) < 0.02)) break;
+                clip.MoveKeyframe(_key, to);
                 _key = to;
                 break;
             }
@@ -366,7 +447,8 @@ public sealed class TimelineControl : Control
     {
         base.OnPointerReleased(e);
         if (_mode == Mode.Key && _clip != null) _editor.Playhead = _clip.Start + _key;
-        (_mode, _clip) = (Mode.None, null);
+        (_mode, _clip, _track) = (Mode.None, null, null);
+        InvalidateVisual();
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -389,8 +471,7 @@ public sealed class TimelineControl : Control
             var same = tracks.Where(t => t.Kind == track.Kind).ToList();
             int to = same.IndexOf(track) + step;
             if (to < 0 || to >= same.Count) return;
-            int a = tracks.IndexOf(track), b = tracks.IndexOf(same[to]);
-            (tracks[a], tracks[b]) = (tracks[b], tracks[a]);
+            _editor.Project.MoveTrack(track, same[to]);
         });
         MenuItem Item(string text, Action action)
         {
@@ -403,6 +484,8 @@ public sealed class TimelineControl : Control
         {
             ItemsSource = new[]
             {
+                Item("Rename…", () => RenameAsked?.Invoke(track)),
+                Item(SwitchName(track), () => Switch(track)),
                 Item("Move up", () => Shift(up)),
                 Item("Move down", () => Shift(-up)),
                 Item(track.Clips.Count == 0 ? "Delete track" : $"Delete track with {track.Clips.Count} clip(s)", () => _editor.Edit(() => tracks.Remove(track))),
@@ -422,20 +505,61 @@ public sealed class TimelineView : Grid
         RowDefinitions = new RowDefinitions("*,Auto");
         ColumnDefinitions = new ColumnDefinitions("*,Auto");
         Background = Look.Back;
-        var across = new ScrollBar { Orientation = Orientation.Horizontal, Visibility = ScrollBarVisibility.Visible, AllowAutoHide = false, Margin = new Thickness(TimelineControl.Header, 0, 0, 0) };
+        var across = new PanBar { Margin = new Thickness(TimelineControl.Header, 3, 4, 4) };
         var down = new ScrollBar { Orientation = Orientation.Vertical, Visibility = ScrollBarVisibility.Visible, AllowAutoHide = false, Margin = new Thickness(0, TimelineControl.Ruler, 0, 0) };
         SetRow(across, 1);
         SetColumn(down, 1);
         Children.AddRange([tracks, across, down]);
 
-        across.ValueChanged += (_, e) => { if (!_following) tracks.ScrollX = e.NewValue; };
+        // The name of a track is typed right where it stands
+        Track? renamed = null;
+        var name = new TextBox
+        {
+            IsVisible = false, Width = TimelineControl.SwitchX - TimelineControl.NameX + 22, MinHeight = 0, Height = 26, Padding = new Thickness(4, 3), FontSize = 12, MaxLength = 60,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+        };
+        Avalonia.Automation.AutomationProperties.SetName(name, "Track name");
+        Children.Add(name);
+        void Place()
+        {
+            if (renamed == null) return;
+            if (tracks.RowTop(renamed) is { } top && top > TimelineControl.Ruler - 10 && top < tracks.Bounds.Height - 20) name.Margin = new Thickness(TimelineControl.NameX - 6, top + 10, 0, 0);
+            else End(true);
+        }
+        void End(bool keep)
+        {
+            if (renamed is not { } track) return;
+            renamed = null;
+            name.IsVisible = false;
+            string text = name.Text?.Trim() ?? "";
+            if (keep && text.Length > 0 && text != track.Name && tracks.RowTop(track) != null) tracks.Rename(track, text);
+        }
+        tracks.RenameAsked += track =>
+        {
+            End(true);
+            (renamed, name.Text, name.IsVisible) = (track, track.Name, true);
+            Place();
+            name.Focus();
+            name.SelectAll();
+        };
+        name.LostFocus += (_, _) => End(true);
+        name.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Enter or Key.Escape)) return;
+            End(e.Key == Key.Enter);
+            tracks.Focus();
+            e.Handled = true;
+        };
+        tracks.ViewChanged += Place;
+
+        across.Panned += v => tracks.ScrollX = v;
         down.ValueChanged += (_, e) => { if (!_following) tracks.ScrollY = e.NewValue; };
         void Follow()
         {
             // Setting the ends of a bar can move its value, which must not scroll the tracks
             bool before = _following;
             _following = true;
-            Set(across, tracks.ScrollX, tracks.MaxScrollX, tracks.VisibleSeconds);
+            across.Show(tracks.ScrollX, tracks.MaxScrollX, tracks.VisibleSeconds);
             Set(down, tracks.ScrollY, tracks.MaxScrollY, tracks.VisibleHeight);
             _following = before;
         }
@@ -447,5 +571,64 @@ public sealed class TimelineView : Grid
         }
         tracks.ViewChanged += Follow;
         Follow();
+    }
+}
+
+/// <summary>A slider that pans the tracks. The length of its handle shows how much of the time is in view.</summary>
+public sealed class PanBar : Control
+{
+    static readonly IBrush Handle = Brush.Parse("#6F757E"), HandleOver = Brush.Parse("#9DA1A8");
+    double _value, _max, _page = 1;
+    double? _grab;      // how far into the handle it is held
+
+    public PanBar()
+    {
+        Height = 12;
+        ToolTip.SetTip(this, "Drag to pan the tracks (Shift+wheel)");
+        Avalonia.Automation.AutomationProperties.SetName(this, "Pan the tracks");
+    }
+
+    public event Action<double>? Panned;
+
+    public void Show(double value, double max, double page)
+    {
+        (_value, _max, _page) = (value, Math.Max(0, max), page);
+        InvalidateVisual();
+    }
+
+    double Length => Math.Min(Bounds.Width, Math.Max(36, Bounds.Width * _page / (_max + _page)));
+    double Room => Bounds.Width - Length;
+    /// <summary>The handle, from its left to its right end.</summary>
+    public (double From, double To) Thumb => (_max > 0 ? Room * Math.Min(1, _value / _max) : 0) is var x ? (x, x + Length) : default;
+
+    public override void Render(DrawingContext ctx)
+    {
+        double round = Bounds.Height / 2;
+        ctx.DrawRectangle(Look.Line, null, new Rect(Bounds.Size), round, round);
+        ctx.DrawRectangle(_grab != null || IsPointerOver ? HandleOver : Handle, null, new Rect(Thumb.From, 0, Length, Bounds.Height), round, round);
+    }
+
+    protected override void OnPointerEntered(PointerEventArgs e) { base.OnPointerEntered(e); InvalidateVisual(); }
+    protected override void OnPointerExited(PointerEventArgs e) { base.OnPointerExited(e); InvalidateVisual(); }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        double x = e.GetPosition(this).X;
+        // Beside the handle, it jumps to the mouse
+        _grab = x >= Thumb.From && x <= Thumb.To ? x - Thumb.From : Length / 2;
+        e.Pointer.Capture(this);
+        e.Handled = true;
+        Pan(x);
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e) { base.OnPointerMoved(e); Pan(e.GetPosition(this).X); }
+    protected override void OnPointerReleased(PointerReleasedEventArgs e) { base.OnPointerReleased(e); _grab = null; InvalidateVisual(); }
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e) { base.OnPointerCaptureLost(e); _grab = null; InvalidateVisual(); }
+
+    void Pan(double x)
+    {
+        if (_grab is { } grab && Room > 0 && _max > 0) Panned?.Invoke(Math.Clamp((x - grab) / Room, 0, 1) * _max);
     }
 }

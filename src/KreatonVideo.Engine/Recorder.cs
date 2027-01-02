@@ -67,10 +67,12 @@ public sealed record CaptureTarget(string Name, nint Handle, bool IsMonitor, int
     }
 }
 
-public sealed record RecordingOptions(CaptureTarget Target, string Folder, int Fps = 30, bool SystemSound = true, bool Microphone = false);
+public sealed record RecordingOptions(CaptureTarget Target, string Folder, int Fps = 30, bool SystemSound = true, bool Microphone = false, KeyCapture Keys = KeyCapture.None);
 
 public sealed record RecordingResult(string Folder, string Video, string Cursor, List<(string Name, string Path)> Sounds, double Duration, int Width, int Height, int Frames)
 {
+    /// <summary>The file with keypresses, when any were recorded.</summary>
+    public string? Keys { get; init; }
     /// <summary>What went wrong with a part of the recording, when the rest could be saved.</summary>
     public List<string> Problems { get; } = [];
 }
@@ -107,6 +109,7 @@ public sealed class Recorder
     readonly GraphicsCaptureSession _session;
     readonly GraphicsCaptureItem _item;
     readonly CursorRecorder _cursor;
+    readonly KeyRecorder? _keys;
     readonly List<SoundRecorder> _sounds = [];
     readonly List<string> _problems = [];
     readonly Timer _repeat;
@@ -160,7 +163,8 @@ public sealed class Recorder
 
         // Pictures, mouse and sound all count from here, on the same clock
         _zero = Stopwatch.GetTimestamp();
-        _cursor = new CursorRecorder(Origin, _zero);
+        if (options.Keys != KeyCapture.None) _keys = new KeyRecorder(options.Keys, options.Target);
+        _cursor = new CursorRecorder(Origin, _zero, _keys);
         if (options.SystemSound) AddSound("System sound", "system.wav", b => b.WithLoopbackCapture());
         if (options.Microphone) AddSound("Microphone", "microphone.wav", b => b);
         _session.StartCapture();
@@ -269,6 +273,8 @@ public sealed class Recorder
         _repeat.Dispose();
         foreach (var s in _sounds) s.Stop();
         _cursor.Finish().Save(_cursorFile);
+        string? keys = _keys?.Track.Presses.Count > 0 ? Path.Combine(_options.Folder, "keys.json") : null;
+        if (keys != null) _keys!.Track.Save(keys);
         try
         {
             if (_pictures == 0) throw new InvalidOperationException("Windows delivered no pictures of what was to be recorded.");
@@ -279,7 +285,7 @@ public sealed class Recorder
             _writer.Dispose(); _staging?.Dispose(); _context.Dispose(); _device.Dispose();
         }
         var result = new RecordingResult(_options.Folder, _video, _cursorFile,
-            _sounds.Where(s => s.HasSound).Select(s => (s.Name, s.File)).ToList(), duration, _width, _height, _slot);
+            _sounds.Where(s => s.HasSound).Select(s => (s.Name, s.File)).ToList(), duration, _width, _height, _slot) { Keys = keys };
         result.Problems.AddRange(_problems);
         return result;
     }

@@ -19,13 +19,15 @@ static class Icons
         Start = "M5,4 V20 M20,5 L9,12 L20,19 Z",
         PreviousClip = "M11,5 L4,12 L11,19 M20,5 L13,12 L20,19",
         NextClip = "M4,5 L11,12 L4,19 M13,5 L20,12 L13,19",
-        CrossFade = "M2,12 a7,7 0 1 0 14,0 a7,7 0 1 0 -14,0 M8,12 a7,7 0 1 0 14,0 a7,7 0 1 0 -14,0",
-        Plate = "M3,5 H21 V19 H3 Z",
         Import = "M12,3 V15 M7,10 L12,15 L17,10 M4,17 V21 H20 V17",
         Export = "M12,15 V3 M7,8 L12,3 L17,8 M4,17 V21 H20 V17",
         Open = "M3,19 V5 H10 L12,8 H20 V11 M3,19 L6.5,11 H22 L18.5,19 Z",
         Save = "M4,4 H16 L20,8 V20 H4 Z M8,4 V9 H15 V4 M7,20 V13 H17 V20",
         Info = "M2.5,12 a9.5,9.5 0 1 0 19,0 a9.5,9.5 0 1 0 -19,0 M12,11 V17 M12,7 V7.1",
+        Eye = "M1,12 C4,6.5 8,4.5 12,4.5 C16,4.5 20,6.5 23,12 C20,17.5 16,19.5 12,19.5 C8,19.5 4,17.5 1,12 Z M9,12 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0",
+        EyeOff = Eye + " M4,3 L20,21",
+        Sound = "M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M15.5,8.5 a5,5 0 0 1 0,7 M18.5,5.5 a9.2,9.2 0 0 1 0,13",
+        SoundOff = "M3,9 H7 L12,4.5 V19.5 L7,15 H3 Z M16,9 L22,15 M22,9 L16,15",
         Undo = "M3,7 V13 H9 M21,17 a9,9 0 0 0 -15,-6.7 L3,13",
         Redo = "M21,7 V13 H15 M3,17 a9,9 0 0 1 15,-6.7 L21,13";
 
@@ -44,20 +46,20 @@ static class Icons
         _ => "M12,3 C12,3 5,10.5 5,15 a7,7 0 0 0 14,0 C19,10.5 12,3 12,3 Z",
     };
 
-    public static Control Picture(string icon, IBrush? fill = null)
+    public static Control Picture(string icon, double size = 16)
     {
         var path = new Path
         {
-            Data = Geometry.Parse(icon), Fill = fill, StrokeThickness = 2, Width = 24, Height = 24,
+            Data = Geometry.Parse(icon), StrokeThickness = 2, Width = 24, Height = 24,
             StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round,
         };
         // Takes the colour of the text, so it turns grey along with it
         path.Bind(Shape.StrokeProperty, path.GetObservable(TextElement.ForegroundProperty));
-        return new Viewbox { Width = 16, Height = 16, Child = path };
+        return new Viewbox { Width = size, Height = size, Child = path };
     }
 
     /// <summary>A button with an icon in front of its text, or with only the icon when the text is not to be shown.</summary>
-    public static Button Button(string icon, string text, string tip, Action action, IBrush? fill = null, bool showText = true)
+    public static Button Button(string icon, string text, string tip, Action action, bool showText = true)
     {
         var button = new Button
         {
@@ -65,7 +67,7 @@ static class Icons
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 8,
-                Children = { Picture(icon, fill), new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, IsVisible = showText } },
+                Children = { Picture(icon), new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, IsVisible = showText } },
             },
         };
         AutomationProperties.SetName(button, text);

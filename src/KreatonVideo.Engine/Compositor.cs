@@ -9,6 +9,7 @@ public interface IFrameSource
     SKImage? VideoFrame(VideoClip clip, double sourceTime);
     SKImage? Image(string path);
     CursorTrack? Cursor(string path);
+    KeyTrack? Keys(string path);
 }
 
 /// <summary>Draws one moment of a project. The preview and the export both use this, so they look the same.</summary>
@@ -18,9 +19,12 @@ public sealed class Compositor(IFrameSource source)
     static SKSamplingOptions SamplingFor(SKCanvas canvas, float drawn, float original) =>
         canvas.TotalMatrix.MapRadius(drawn) < original * 0.49f ? new(SKFilterMode.Linear, SKMipmapMode.Linear) : new(SKFilterMode.Linear);
 
+    SKSize _size;
+
     /// <summary>Draws in project coordinates; the caller scales the canvas when it wants another size.</summary>
     public void Render(SKCanvas canvas, Project project, double time)
     {
+        _size = new SKSize(project.Width, project.Height);
         canvas.Clear(SKColors.Black);
         canvas.Save();
         canvas.ClipRect(new SKRect(0, 0, project.Width, project.Height));
@@ -200,6 +204,13 @@ public sealed class Compositor(IFrameSource source)
                 DrawPicture(canvas, frame, bounds, 1);
                 if (video.CursorPath != null && video.Cursor.Visible && source.Cursor(video.CursorPath) is { } mouse)
                     DrawCursor(canvas, mouse, video.Cursor, t, bounds, frame.Width, frame.Height);
+                if (video.KeysPath != null && video.Keys.Visible && source.Keys(video.KeysPath) is { } keys)
+                {
+                    // In the part of the clip that can be seen, so that zooming in doesn't push the keys out of the picture
+                    var seen = bounds;
+                    if (clip.Rotation.At(local) == 0) seen.Intersect(SKRect.Create(-(float)clip.X.At(local), -(float)clip.Y.At(local), _size.Width, _size.Height));
+                    KeyPainter.Draw(canvas, keys, video.Keys, t, seen);
+                }
                 if (opacity < 1) canvas.Restore();
                 break;
         }

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace KreatonVideo.Engine;
 
 /// <summary>Turns files and recordings into clips on tracks.</summary>
@@ -36,6 +38,31 @@ public static class Importer
         return main ?? sound!;
     }
 
+    /// <summary>
+    /// Reads several files and lines them up from a time on: videos and pictures one after another, and sound files likewise below them.
+    /// The result is a project of its own, for <see cref="Project.Merge"/>, so that nothing has changed when no file can be read.
+    /// </summary>
+    public static (Project Parts, List<Clip> Clips) ReadFiles(Project project, IEnumerable<string> paths, double start, Action<string, Exception> failed)
+    {
+        var parts = new Project { Width = project.Width, Height = project.Height, Fps = project.Fps };
+        var clips = new List<Clip>();
+        double picture = start, sound = start;
+        // By name as Explorer does it, 2 before 10: the order Windows hands them over in depends on which one was clicked
+        foreach (string path in paths.OrderBy(p => Path.GetFileName(p), StringComparer.Create(CultureInfo.CurrentCulture, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering)))
+        {
+            try
+            {
+                // Where it goes depends on what it is, which shows when it has been read
+                bool audio = !Images.Contains(Path.GetExtension(path).ToLowerInvariant()) && !MediaInfo.Read(path).HasVideo;
+                var clip = AddFile(parts, path, audio ? sound : picture);
+                if (audio) sound = clip.End; else picture = clip.End;
+                clips.Add(clip);
+            }
+            catch (Exception e) { failed(path, e); }
+        }
+        return (parts, clips);
+    }
+
     public static Clip AddRecording(Project project, RecordingResult r, double start)
     {
         // An empty project takes the size of the recording, so that text on the screen stays sharp
@@ -43,7 +70,7 @@ public static class Importer
         double duration = MediaInfo.Read(r.Video).Duration;
         var video = new VideoClip
         {
-            Name = "Recording", Path = r.Video, CursorPath = r.Cursor, Start = start, Duration = duration, SourceDuration = duration,
+            Name = "Recording", Path = r.Video, CursorPath = r.Cursor, KeysPath = r.Keys, Start = start, Duration = duration, SourceDuration = duration,
         };
         Fit(video, project, r.Width, r.Height, enlarge: true);
         project.Place(video, TrackKind.Visual);

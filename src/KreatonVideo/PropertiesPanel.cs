@@ -268,6 +268,7 @@ public sealed class PropertiesPanel : UserControl
             if (s.Kind is not (ShapeKind.Blur or ShapeKind.Highlight)) Check("Shadow", () => s.Shadow, v => s.Shadow = v);
         }
         if (c is VideoClip { CursorPath: not null } video) BuildCursor(video.Cursor);
+        if (c is VideoClip { KeysPath: { } keysPath } withKeys) BuildKeys(withKeys, keysPath);
 
         Title("Animation");
         var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
@@ -275,10 +276,7 @@ public sealed class PropertiesPanel : UserControl
             ? "Move the playhead and change the clip: a keyframe is set there."
             : "Pick a ready-made animation, or add a keyframe, move the playhead and change the clip.");
         _stack.Children.Add(hint);
-        var remove = Push("Remove", "Remove the keyframe at the playhead (Shift+K)", () => _editor.RemoveKeyframe());
-        var clear = Push("Clear all", "Remove all keyframes and keep the clip as it is now (Ctrl+Shift+K)", () => _editor.ClearKeyframes());
-        _refresh.Add(() => { remove.IsEnabled = _editor.KeyAtPlayhead(c) != null; clear.IsEnabled = c.KeyTimes.Any(); });
-        _stack.Children.Add(Buttons(Push("◆ Add keyframe", "Fix how the clip looks at the playhead (K)", () => _editor.AddKeyframe()), remove, clear));
+        KeyButtons(c, "Fix how the clip looks at the playhead (K)");
 
         var names = new Dictionary<AnimationPreset, string>
         {
@@ -289,18 +287,7 @@ public sealed class PropertiesPanel : UserControl
         if (c is ShapeClip { Kind: not ShapeKind.Blur }) names[AnimationPreset.DrawOn] = "Draw on";
         _stack.Children.Add(Buttons([.. names.Select(n => Push(n.Value, "Add this animation", () => _editor.Edit(() => Presets.Apply(c, n.Key, _editor.Project, Now()))))]));
 
-        var easing = new ComboBox { ItemsSource = new[] { "Steady", "Smooth", "Speeds up", "Slows down", "Bounce", "Jump at next" } };
-        _refresh.Add(() =>
-        {
-            var key = _editor.KeyAtPlayhead(c) is { } k ? c.Properties.SelectMany(p => p.Keys).FirstOrDefault(x => Math.Abs(x.Time - k) < Animated.SameTime) : null;
-            easing.IsEnabled = key != null;
-            easing.SelectedIndex = key == null ? -1 : (int)key.Easing;
-        });
-        easing.SelectionChanged += (_, _) =>
-        {
-            if (!_refreshing && easing.SelectedIndex >= 0 && _editor.KeyAtPlayhead(c) is { } k) _editor.Edit(() => c.SetEasing(k, (Easing)easing.SelectedIndex));
-        };
-        Row("From this key", easing);
+        EasingRow(c);
 
         Title("Position and size");
         Number("X", () => c.X.At(Now()), v => c.X.Set(Now(), v), -20000, 20000, 10);
@@ -326,10 +313,110 @@ public sealed class PropertiesPanel : UserControl
         Colour("Colour", () => m.Color, v => m.Color = v);
     }
 
+    void BuildKeys(VideoClip c, string path)
+    {
+        var k = c.Keys;
+        Title("Keypresses");
+        Check("Show keypresses", () => k.Visible, v => k.Visible = v);
+        Choice("Place", [(KeyPosition.Bottom, "Bottom"), (KeyPosition.BottomLeft, "Bottom left"), (KeyPosition.BottomRight, "Bottom right"),
+            (KeyPosition.Top, "Top"), (KeyPosition.TopLeft, "Top left"), (KeyPosition.TopRight, "Top right")], () => k.Position, v => k.Position = v);
+        Slide("Size", () => k.Scale, v => k.Scale = Math.Round(v, 1), 0.5, 3, v => $"{v:0.0}×");
+        Slide("Shown for", () => k.Seconds, v => k.Seconds = Math.Round(v, 1), 0.5, 5, v => $"{v:0.0} s");
+        Colour("Colour", () => k.Color, v => k.Color = v);
+
+        KeyTrack track;
+        try { track = KeyTrack.Load(path); }
+        catch (Exception e)
+        {
+            _stack.Children.Add(new TextBlock { Text = "The keypresses could not be read: " + e.Message, TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 });
+            return;
+        }
+        var list = new ListBox { MaxHeight = 170, Background = Look.Back };
+        Avalonia.Automation.AutomationProperties.SetName(list, "Keypresses");
+        list.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<KeyGroup>((g, _) =>
+        {
+            if (g == null) return null;
+            var remove = Push("✕", "Remove this from the video", () => _editor.Edit(() => k.Removed.AddRange(g.Presses.Select(p => p.T))));
+            DockPanel.SetDock(remove, Dock.Right);
+            double at = g.Start - c.In;
+            var time = new TextBlock { Text = $"{(int)at / 60}:{at % 60:00.0}", Width = 46, Foreground = Look.Dim, VerticalAlignment = VerticalAlignment.Center };
+            return new DockPanel { Children = { remove, time, new TextBlock { Text = g.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center } } };
+        });
+        list.SelectionChanged += (_, _) => { if (!_refreshing && list.SelectedItem is KeyGroup g) _editor.Playhead = c.Start + g.Start - c.In + 0.01; };
+        _stack.Children.Add(list);
+
+        var back = Push("Bring back removed", "Show the removed keypresses again", () => _editor.Edit(k.Removed.Clear));
+        var forGood = new Button { Content = "Erase", HorizontalAlignment = HorizontalAlignment.Right };
+        var flyout = new Flyout
+        {
+            Content = new StackPanel
+            {
+                Spacing = 10, MaxWidth = 260,
+                Children = { new TextBlock { Text = "Erase the removed keypresses from the recording's file? This can't be undone.", TextWrapping = TextWrapping.Wrap }, forGood },
+            },
+        };
+        var erase = Push("Erase from disk…", "Take the removed keypresses out of the recording's file too", () => { });
+        erase.Flyout = flyout;
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
+        forGood.Click += (_, _) =>
+        {
+            flyout.Hide();
+            try { KeyTrack.Erase(path, k); note.Text = "The removed keypresses are erased from disk."; }
+            catch (Exception e) { note.Text = "They could not be erased: " + e.Message; }
+        };
+        _stack.Children.Add(Buttons(back, erase));
+        _stack.Children.Add(note);
+
+        string shown = "?";
+        _refresh.Add(() =>
+        {
+            back.IsVisible = erase.IsVisible = k.Removed.Count > 0;
+            // Called all the time during playback, so the list is only made again when it has to be
+            string now = $"{k.Removed.Count} {k.Seconds} {c.In} {c.Duration}";
+            if (now == shown) return;
+            shown = now;
+            list.ItemsSource = track.Groups(k, c.In, c.In + c.Duration);
+        });
+    }
+
+    void KeyButtons(Clip c, string tip)
+    {
+        var remove = Push("Remove", "Remove the keyframe at the playhead (Shift+K)", () => _editor.RemoveKeyframe());
+        var clear = Push("Clear all", "Remove all keyframes and keep the clip as it is now (Ctrl+Shift+K)", () => _editor.ClearKeyframes());
+        _refresh.Add(() => { remove.IsEnabled = _editor.KeyAtPlayhead(c) != null; clear.IsEnabled = c.KeyTimes.Any(); });
+        _stack.Children.Add(Buttons(Push("◆ Add keyframe", tip, () => _editor.AddKeyframe()), remove, clear));
+    }
+
+    /// <summary>How the values go on from the keyframe at the playhead.</summary>
+    void EasingRow(Clip c)
+    {
+        var easing = new ComboBox { ItemsSource = new[] { "Steady", "Smooth", "Speeds up", "Slows down", "Bounce", "Jump at next" } };
+        _refresh.Add(() =>
+        {
+            var key = _editor.KeyAtPlayhead(c) is { } k ? c.Properties.SelectMany(p => p.Keys).FirstOrDefault(x => Math.Abs(x.Time - k) < Animated.SameTime) : null;
+            easing.IsEnabled = key != null;
+            easing.SelectedIndex = key == null ? -1 : (int)key.Easing;
+        });
+        easing.SelectionChanged += (_, _) =>
+        {
+            if (!_refreshing && easing.SelectedIndex >= 0 && _editor.KeyAtPlayhead(c) is { } k) _editor.Edit(() => c.SetEasing(k, (Easing)easing.SelectedIndex));
+        };
+        Row("From this key", easing);
+    }
+
     void BuildAudio(AudioClip a)
     {
         BuildTiming(a);
-        Slide("Volume", () => a.Volume, v => a.Volume = Math.Round(v, 2), 0, 2);
+        double Now() => _editor.ClipTime(a);
+        Slide("Volume", () => a.Level.At(Now()), v => a.Level.Set(Now(), Math.Round(v, 2)), 0, 2);
+        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim, FontSize = 12 };
+        _refresh.Add(() => hint.Text = a.Level.IsAnimated
+            ? "Move the playhead and change the volume: a keyframe is set there. You can also drag the points on the clip, sideways in time and up or down in volume."
+            : "To change the volume along the way, add a keyframe, move the playhead and change the volume.");
+        _stack.Children.Add(hint);
+        KeyButtons(a, "Fix the volume at the playhead (K)");
+        EasingRow(a);
+        Title("Fades");
         Slide("Fade in", () => a.FadeIn, v => a.FadeIn = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
         Slide("Fade out", () => a.FadeOut, v => a.FadeOut = Math.Round(v, 1), 0, 5, v => $"{v:0.0} s");
         BuildTransitions(a, SoundTransitionNames,

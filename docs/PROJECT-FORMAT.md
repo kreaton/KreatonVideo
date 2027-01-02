@@ -7,6 +7,7 @@ A project is a `.kvproj` file: UTF-8 text holding one JSON object. This document
 - [Project](#project), [Track](#track), [Clips](#clips)
 - [Animated values](#animated-values), [Transitions](#transitions)
 - [The mouse file](#the-mouse-file)
+- [The file with keypresses](#the-file-with-keypresses)
 - [Rules for programs that write projects](#rules-for-programs-that-write-projects)
 
 ## The basics
@@ -163,6 +164,8 @@ These are [animated values](#animated-values).
 |---|---|---|
 | `CursorPath` | null | Full path of [the mouse file](#the-mouse-file) of a recording |
 | `Cursor` | see below | How the mouse is drawn |
+| `KeysPath` | null | Full path of [the file with keypresses](#the-file-with-keypresses) of a recording |
+| `Keys` | see below | How keypresses are shown |
 
 `Cursor` holds:
 
@@ -175,6 +178,17 @@ These are [animated values](#animated-values).
 | `Highlight` | false | A coloured disc behind the pointer |
 | `HideWhenIdle` | false | Fade out after two seconds without movement |
 | `Color` | `#FFC107` | Colour of rings and highlight |
+
+`Keys` holds how the keypresses are shown:
+
+| Name | Default | Meaning |
+|---|---|---|
+| `Visible` | true | Show the keypresses |
+| `Scale` | 1 | Size |
+| `Position` | `Bottom` | `Bottom`, `BottomLeft`, `BottomRight`, `Top`, `TopLeft` or `TopRight` |
+| `Seconds` | 1.5 | How long a key stays in view |
+| `Color` | `#26282C` | Colour of the keys. The letters are white or black, whichever shows best |
+| `Removed` | empty | The times (`T`) of keypresses that are left out |
 
 ### Image clips
 
@@ -218,7 +232,8 @@ Kinds:
 
 | Name | Default | Meaning |
 |---|---|---|
-| `Volume` | 1 | 0 is silent, 2 is twice as loud |
+| `Volume` | 1 | 0 is silent, 2 is twice as loud. Not used when there are keyframes |
+| `VolumeKeys` | none | Keyframes for the volume, ordered by `Time`. They are the same as in an [animated value](#animated-values) |
 | `FadeIn`, `FadeOut` | 0 | Length of the fade at the start and the end |
 
 ## Animated values
@@ -286,6 +301,18 @@ A recording is a folder with `screen.mp4` (without the mouse), `mouse.json`, and
 | `Shapes` | The pointers that were seen: `Png` (a PNG picture in Base64), and `HotX`, `HotY` (the pixel of the picture that points) |
 
 `Shape` is a place in the list `Shapes`, counted from 0, or -1 when the mouse was hidden.
+
+## The file with keypresses
+
+`keys.json` is in the folder of a recording only when keypresses were recorded. It holds one list, `Presses`, ordered by time:
+
+| Name | Meaning |
+|---|---|
+| `T` | Seconds from the start of the recording |
+| `Keys` | The names of the keys, those held down first: `["Ctrl", "S"]`. For typed text it is the character |
+| `Typed` | true for ordinary typing, and false for shortcuts and special keys |
+
+`Text` is there for reading only.
 
 ## Rules for programs that write projects
 
